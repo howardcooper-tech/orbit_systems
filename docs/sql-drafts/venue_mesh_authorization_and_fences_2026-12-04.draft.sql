@@ -545,6 +545,12 @@ create trigger trg_venue_mesh_fence_revision_immutable
 before update or delete on public.venue_mesh_fence_revisions
 for each row execute function public.venue_mesh_deny_fence_revision_mutation();
 
+drop trigger if exists trg_venue_mesh_fence_verification_event_immutable
+  on public.venue_mesh_fence_verification_events;
+create trigger trg_venue_mesh_fence_verification_event_immutable
+before update or delete on public.venue_mesh_fence_verification_events
+for each row execute function public.venue_mesh_deny_fence_revision_mutation();
+
 -- Command creates/updates the macro perimeter. Central verification is separate.
 create or replace function public.venue_mesh_command_set_macro_fence(
   p_trip_id uuid,
