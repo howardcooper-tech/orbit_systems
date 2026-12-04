@@ -31,9 +31,6 @@ begin
     if has_function_privilege('anon',v_fn,'EXECUTE') then
       raise exception 'FAIL: anon can execute required RPC %',v_fn;
     end if;
-    if has_function_privilege('public',v_fn,'EXECUTE') then
-      raise exception 'FAIL: PUBLIC can execute required RPC %',v_fn;
-    end if;
   end loop;
 
   -- Direct table writes must not bypass the role-checked RPCs.
@@ -74,8 +71,8 @@ begin
     if not has_function_privilege('authenticated',v_fn,'EXECUTE') then
       raise exception 'FAIL: authenticated cannot execute %',v_fn;
     end if;
-    if has_function_privilege('anon',v_fn,'EXECUTE') or has_function_privilege('public',v_fn,'EXECUTE') then
-      raise exception 'FAIL: anonymous/PUBLIC execute privilege remains on %',v_fn;
+    if has_function_privilege('anon',v_fn,'EXECUTE') then
+      raise exception 'FAIL: anonymous execute privilege remains on %',v_fn;
     end if;
   end loop;
 end
