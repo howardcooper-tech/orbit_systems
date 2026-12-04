@@ -510,14 +510,34 @@ create policy venue_mesh_fence_revisions_tenant_read
 revoke all on public.venue_mesh_fence_revisions from anon, authenticated;
 grant select on public.venue_mesh_fence_revisions to authenticated;
 
+create table if not exists public.venue_mesh_fence_verification_events (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null,
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  venue_id uuid not null references public.field_trip_venues(id) on delete cascade,
+  fence_kind text not null check (fence_kind in ('COMMAND_MACRO','CENTRAL_SAFETY')),
+  revision integer not null,
+  decision text not null check (decision in ('VERIFIED','REJECTED','REVIEW_REQUIRED')),
+  actor_id uuid not null references auth.users(id),
+  notes text,
+  created_at timestamptz not null default clock_timestamp()
+);
+alter table public.venue_mesh_fence_verification_events enable row level security;
+create policy venue_mesh_fence_verification_events_tenant_read
+  on public.venue_mesh_fence_verification_events
+  for select to authenticated
+  using (tenant_id=public.jwt_tenant_id());
+revoke all on public.venue_mesh_fence_verification_events from anon,authenticated;
+grant select on public.venue_mesh_fence_verification_events to authenticated;
+
 create or replace function public.venue_mesh_deny_fence_revision_mutation()
 returns trigger language plpgsql
 set search_path=public,pg_temp
-as $$
+as $
 begin
   raise exception 'FENCE_REVISION_IS_APPEND_ONLY' using errcode='42501';
 end;
-$$;
+$;
 
 drop trigger if exists trg_venue_mesh_fence_revision_immutable
   on public.venue_mesh_fence_revisions;
@@ -638,10 +658,9 @@ begin
       macro_fence_status=case when p_decision='VERIFIED' then 'ACTIVE' else 'DRAFT' end
   where id=v_venue_id and tenant_id=v_tenant;
 
-  update public.venue_mesh_fence_revisions
-  set verification_status=p_decision,verified_by=auth.uid(),
-      verified_at=clock_timestamp(),verification_notes=p_notes
-  where venue_id=v_venue_id and fence_kind='COMMAND_MACRO' and revision=v_revision;
+  insert into public.venue_mesh_fence_verification_events
+    (tenant_id,trip_id,venue_id,fence_kind,revision,decision,actor_id,notes)
+  values (v_tenant,p_trip_id,v_venue_id,'COMMAND_MACRO',v_revision,p_decision,auth.uid(),p_notes);
 
   insert into public.venue_mesh_audit_events
     (tenant_id,trip_id,event_type,actor_id,event_data)
