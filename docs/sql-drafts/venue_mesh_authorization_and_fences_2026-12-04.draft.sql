@@ -584,11 +584,20 @@ begin
   for update;
   if v_venue_id is null then raise exception 'TRIP_VENUE_SESSION_REQUIRED'; end if;
 
+  if p_geojson is null or jsonb_typeof(p_geojson)<>'object'
+     or p_geojson->>'type'<>'Polygon' then
+    raise exception 'MACRO_FENCE_GEOJSON_POLYGON_REQUIRED';
+  end if;
   v_geom:=st_setsrid(st_geomfromgeojson(p_geojson::text),4326);
   if geometrytype(v_geom)<>'POLYGON' or st_isempty(v_geom) or not st_isvalid(v_geom) then
     raise exception 'MACRO_FENCE_MUST_BE_VALID_POLYGON';
   end if;
-  if st_npoints(v_geom)<4 or st_area(v_geom::geography)>100000000 then
+  if st_npoints(v_geom)<4
+     or st_xmin(st_envelope(v_geom)) < -180
+     or st_xmax(st_envelope(v_geom)) > 180
+     or st_ymin(st_envelope(v_geom)) < -90
+     or st_ymax(st_envelope(v_geom)) > 90
+     or st_area(v_geom::geography)>100000000 then
     raise exception 'MACRO_FENCE_OUT_OF_BOUNDS';
   end if;
   v_geog:=v_geom::geography;
@@ -645,8 +654,11 @@ begin
   ) then
     raise exception 'CENTRAL_ROLE_REQUIRED' using errcode='42501';
   end if;
-  if p_decision not in ('VERIFIED','REJECTED') then
+  if p_decision is null or p_decision not in ('VERIFIED','REJECTED') then
     raise exception 'INVALID_VERIFICATION_DECISION';
+  end if;
+  if p_notes is not null and char_length(p_notes)>2000 then
+    raise exception 'VERIFICATION_NOTES_TOO_LONG';
   end if;
 
   select s.venue_id,fv.macro_fence_revision
@@ -714,11 +726,20 @@ begin
   for update of fv;
   if v_venue_id is null then raise exception 'TRIP_VENUE_SESSION_REQUIRED'; end if;
 
+  if p_geojson is null or jsonb_typeof(p_geojson)<>'object'
+     or p_geojson->>'type'<>'Polygon' then
+    raise exception 'SAFETY_FENCE_GEOJSON_POLYGON_REQUIRED';
+  end if;
   v_geom:=st_setsrid(st_geomfromgeojson(p_geojson::text),4326);
   if geometrytype(v_geom)<>'POLYGON' or st_isempty(v_geom) or not st_isvalid(v_geom) then
     raise exception 'SAFETY_FENCE_MUST_BE_VALID_POLYGON';
   end if;
-  if st_npoints(v_geom)<4 or st_area(v_geom::geography)>10000000 then
+  if st_npoints(v_geom)<4
+     or st_xmin(st_envelope(v_geom)) < -180
+     or st_xmax(st_envelope(v_geom)) > 180
+     or st_ymin(st_envelope(v_geom)) < -90
+     or st_ymax(st_envelope(v_geom)) > 90
+     or st_area(v_geom::geography)>10000000 then
     raise exception 'SAFETY_FENCE_OUT_OF_BOUNDS';
   end if;
   v_geog:=v_geom::geography;
