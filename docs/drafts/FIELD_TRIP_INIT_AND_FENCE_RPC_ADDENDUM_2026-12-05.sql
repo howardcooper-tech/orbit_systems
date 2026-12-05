@@ -347,7 +347,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path=public,pg_temp
-as $
+as $$
 declare
   v_tenant uuid;
   v_district uuid;
@@ -396,7 +396,7 @@ begin
     'return_bus_id',p_return_bus_id
   );
 end;
-$;
+$$;
 
 revoke all on function public.command_assign_trip_group_buses(uuid,uuid,uuid,uuid) from public,anon;
 grant execute on function public.command_assign_trip_group_buses(uuid,uuid,uuid,uuid) to authenticated;
