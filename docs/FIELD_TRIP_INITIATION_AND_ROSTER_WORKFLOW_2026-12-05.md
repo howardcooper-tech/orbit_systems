@@ -128,6 +128,19 @@ The current database does not make a trip "fully ready" just because a trip row 
 | Verify macro fence | `venue_mesh_central_verify_macro_fence` | Central |
 | Create inner safety fence | `venue_mesh_central_set_safety_fence` | Central |
 
+## Inner safety-zone runtime integration boundary
+
+The Central safety-fence RPC stores a separate, revisioned participant-zone polygon and
+the governance read RPC exposes it. The production function catalog review found no
+existing runtime function consuming a separate participant safety-zone column (the
+current heartbeat/arrival readers consume only the macro perimeter). Therefore this
+stage establishes authorship, verification, containment/review state, and read access;
+it does **not** yet claim student-level entry/exit alerts are driven by the inner
+polygon. Before a live field trip, the student-presence/zone evaluator and the Point /
+Node / Satellite map surfaces must consume the Central-approved safety-zone revision.
+Until that integration is implemented and tested, the inner fence is configured but
+not an active student-monitoring boundary.
+
 ## Non-deployment status
 
 These new RPCs are in draft SQL only. The app/submodule call sites have not yet been migrated to these signatures, the database draft has not been replayed on a disposable clone, and no synthetic runtime matrix has been executed. Do not merge/deploy or revoke existing direct table writers until those gates pass.
