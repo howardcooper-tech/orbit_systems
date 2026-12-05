@@ -783,6 +783,201 @@ grant execute on function public.venue_mesh_command_set_macro_fence(uuid,jsonb) 
 grant execute on function public.venue_mesh_central_verify_macro_fence(uuid,text,text) to authenticated;
 grant execute on function public.venue_mesh_central_set_safety_fence(uuid,jsonb) to authenticated;
 
+
+-- ---------------------------------------------------------------------------
+-- 6. Runtime readers honor Central verification. A Command-authored DRAFT macro
+--    fence must not drive boundary alarms or arrival confirmation until Central
+--    verifies the current revision.
+-- ---------------------------------------------------------------------------
+create or replace function public.venue_mesh_record_heartbeat(
+  p_trip_id uuid,
+  p_latitude double precision,
+  p_longitude double precision,
+  p_accuracy_meters numeric default null,
+  p_battery_percent smallint default null,
+  p_location_services_enabled boolean default true,
+  p_ble_enabled boolean default true,
+  p_device_fingerprint text default null,
+  p_metadata jsonb default '{}'::jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path=public,extensions,pg_temp
+as $
+declare
+  v_tenant uuid;
+  v_session uuid;
+  v_role text;
+  v_hierarchy text;
+  v_poly geography;
+  v_point geography;
+  v_boundary text:='UNKNOWN';
+  v_interval int;
+  v_watch int;
+  v_dist numeric;
+  v_device uuid;
+begin
+  v_tenant:=public.venue_mesh_assert_trip_tenant(p_trip_id);
+  v_session:=public.ensure_venue_mesh_session(p_trip_id);
+  v_hierarchy:=public.transit_hierarchy_for(p_trip_id,auth.uid());
+  if v_hierarchy='primary_lead' then v_role:='LEAD_SATELLITE';
+  elsif v_hierarchy in ('co_lead','basic') then v_role:='SATELLITE';
+  elsif exists(
+    select 1 from public.venue_mesh_co_nodes c
+    where c.session_id=v_session and c.secondary_node_id=auth.uid()
+      and c.status in ('ACTIVE','FAILED_OVER')
+  ) then v_role:='CO_NODE';
+  elsif exists(
+    select 1 from public.trip_chaperone_groups g
+    where g.trip_id=p_trip_id and g.node_id=auth.uid()
+  ) then v_role:='NODE';
+  else raise exception 'VENUE_MESH_ACTOR_NOT_AUTHORIZED' using errcode='42501';
+  end if;
+
+  if p_latitude is null or p_longitude is null
+     or p_latitude not between -90 and 90
+     or p_longitude not between -180 and 180 then
+    raise exception 'INVALID_HEARTBEAT_COORDINATES';
+  end if;
+
+  v_point:=ST_SetSRID(ST_MakePoint(p_longitude,p_latitude),4326)::geography;
+  select
+    case when fv.macro_fence_status='ACTIVE'
+               and fv.macro_fence_verification_status='VERIFIED'
+         then fv.macro_geofence_polygon else null end,
+    s.normal_gps_interval_seconds,
+    s.boundary_gps_interval_seconds,
+    s.boundary_watch_meters
+  into v_poly,v_interval,v_dist,v_watch
+  from public.venue_mesh_sessions s
+  left join public.field_trip_venues fv on fv.id=s.venue_id
+  where s.id=v_session and s.tenant_id=v_tenant;
+
+  if v_poly is null then
+    v_boundary:='UNKNOWN';
+  elsif not ST_Covers(v_poly::geometry,v_point::geometry) then
+    v_boundary:='OUTSIDE';
+    v_interval:=coalesce(v_dist::int,25);
+  else
+    select ST_Distance(v_point,ST_Boundary(v_poly::geometry)::geography)
+      into v_dist;
+    if v_dist<=v_watch then
+      v_boundary:='BOUNDARY_WATCH';
+      select boundary_gps_interval_seconds into v_interval
+      from public.venue_mesh_sessions where id=v_session;
+    else
+      v_boundary:='INTERIOR';
+    end if;
+  end if;
+
+  insert into public.venue_mesh_devices(
+    tenant_id,session_id,trip_id,actor_id,actor_role,device_fingerprint,state,
+    location_services_enabled,ble_enabled,last_location,last_accuracy_meters,
+    last_heartbeat_at,heartbeat_interval_seconds,boundary_state,battery_percent,metadata
+  )
+  values(
+    v_tenant,v_session,p_trip_id,auth.uid(),v_role,p_device_fingerprint,
+    case when p_location_services_enabled then 'ACTIVE' else 'DEGRADED' end,
+    p_location_services_enabled,p_ble_enabled,v_point,p_accuracy_meters,
+    clock_timestamp(),v_interval,v_boundary,p_battery_percent,coalesce(p_metadata,'{}'::jsonb)
+  )
+  on conflict(session_id,actor_id) do update set
+    actor_role=excluded.actor_role,
+    device_fingerprint=coalesce(excluded.device_fingerprint,venue_mesh_devices.device_fingerprint),
+    state=excluded.state,
+    location_services_enabled=excluded.location_services_enabled,
+    ble_enabled=excluded.ble_enabled,
+    last_location=excluded.last_location,
+    last_accuracy_meters=excluded.last_accuracy_meters,
+    last_heartbeat_at=excluded.last_heartbeat_at,
+    heartbeat_interval_seconds=excluded.heartbeat_interval_seconds,
+    boundary_state=excluded.boundary_state,
+    battery_percent=excluded.battery_percent,
+    metadata=venue_mesh_devices.metadata||excluded.metadata,
+    updated_at=clock_timestamp()
+  returning id into v_device;
+
+  if v_boundary='OUTSIDE' and exists(
+    select 1 from public.venue_mesh_accountability a
+    where a.session_id=v_session and a.owner_actor_id=auth.uid()
+      and a.ownership_state='ACTIVE'
+  ) then
+    insert into public.venue_mesh_incidents(
+      tenant_id,session_id,trip_id,incident_type,actor_id,status,severity,
+      created_by,last_known_location,metadata
+    )
+    select v_tenant,v_session,p_trip_id,'UNAUTHORIZED_EXIT',auth.uid(),
+      'OPEN','CRITICAL',auth.uid(),v_point,jsonb_build_object('automatic',true)
+    where not exists(
+      select 1 from public.venue_mesh_incidents i
+      where i.session_id=v_session and i.actor_id=auth.uid()
+        and i.incident_type='UNAUTHORIZED_EXIT'
+        and i.status not in ('RESOLVED','CANCELLED')
+    );
+  end if;
+
+  return jsonb_build_object(
+    'device_id',v_device,'boundary_state',v_boundary,
+    'next_interval_seconds',v_interval,'role',v_role
+  );
+end;
+$;
+
+create or replace function public.satellite_mark_venue_arrival(
+  p_trip_id uuid,
+  p_latitude double precision default null,
+  p_longitude double precision default null
+)
+returns timestamptz
+language plpgsql
+security definer
+set search_path=public,extensions,pg_temp
+as $
+declare
+  v_hierarchy text;
+  v_polygon geography;
+  v_verification text;
+  v_time timestamptz:=clock_timestamp();
+begin
+  v_hierarchy:=public.transit_hierarchy_for(p_trip_id,auth.uid());
+  if coalesce(v_hierarchy,'') not in ('primary_lead','co_lead') then
+    raise exception 'AUTHORITY_ERROR: Lead or Co-Lead required' using errcode='42501';
+  end if;
+
+  select fv.macro_geofence_polygon,fv.macro_fence_verification_status
+    into v_polygon,v_verification
+  from public.trips t
+  join public.field_trip_venues fv on fv.id=t.venue_id
+  where t.id=p_trip_id
+    and t.tenant_id=public.jwt_tenant_id();
+
+  if not found or v_polygon is null or v_verification is distinct from 'VERIFIED' then
+    raise exception 'CENTRAL_VERIFIED_MACRO_FENCE_REQUIRED';
+  end if;
+  if p_latitude is null or p_longitude is null
+     or p_latitude not between -90 and 90
+     or p_longitude not between -180 and 180 then
+    raise exception 'VENUE_LOCATION_REQUIRED';
+  end if;
+  if not ST_Covers(
+    v_polygon::geometry,
+    ST_SetSRID(ST_MakePoint(p_longitude,p_latitude),4326)
+  ) then
+    raise exception 'OUTSIDE_VENUE_GEOFENCE';
+  end if;
+
+  update public.trips
+  set venue_arrived_at=coalesce(venue_arrived_at,v_time),
+      venue_arrival_marked_by=coalesce(venue_arrival_marked_by,auth.uid()),
+      updated_at=clock_timestamp()
+  where id=p_trip_id and tenant_id=public.jwt_tenant_id();
+  if not found then raise exception 'TRIP_NOT_FOUND'; end if;
+  return v_time;
+end;
+$;
+
+
 commit;
 
 -- REQUIRED BEFORE PROMOTION:
