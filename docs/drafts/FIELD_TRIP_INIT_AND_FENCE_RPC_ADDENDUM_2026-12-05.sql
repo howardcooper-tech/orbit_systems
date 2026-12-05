@@ -137,9 +137,19 @@ begin
 
   -- Existing creation establishes the transit trip/Lead Satellite roster.
   v_transit_session:=public.ensure_field_trip_session(v_trip.id);
-  -- Venue Mesh session is planned at initiation; it is not activated until
-  -- operational arrival / protocol activation.
-  v_mesh_session:=public.ensure_venue_mesh_session(v_trip.id);
+  -- Ensure tenant/capability authorization, but do NOT call
+  -- ensure_venue_mesh_session(): that existing helper changes status to ACTIVE.
+  -- Initiation creates/retains PLANNED; operational heartbeat/arrival activates.
+  perform public.venue_mesh_assert_trip_tenant(v_trip.id);
+  insert into public.venue_mesh_sessions
+    (tenant_id,trip_id,venue_id,status,created_by)
+  values
+    (v_tenant,v_trip.id,p_venue_id,'PLANNED',auth.uid())
+  on conflict (trip_id) do update
+    set venue_id=excluded.venue_id,
+        tenant_id=excluded.tenant_id,
+        updated_at=clock_timestamp()
+  returning id into v_mesh_session;
 
   return jsonb_build_object(
     'trip_id',v_trip.id,
