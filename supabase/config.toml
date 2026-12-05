@@ -16,3 +16,7 @@ major_version = 15
 
 [db.migrations]
 # Phase SQL lives in orbit-phase1/2/3; optional copies go in ./migrations/
+
+[functions.orbit-gps-ingress]
+# Traccar authenticates with a dedicated shared bearer token in the function body.
+verify_jwt = false
