@@ -255,9 +255,7 @@ grant execute on function public.central_assign_field_trip_roster(uuid,jsonb) to
 create or replace function public.central_create_trip_chaperone_group(
   p_trip_id uuid,
   p_node_id uuid,
-  p_satellite_id uuid,
-  p_outbound_bus_id uuid default null,
-  p_return_bus_id uuid default null
+  p_satellite_id uuid
 )
 returns uuid
 language plpgsql
@@ -302,13 +300,6 @@ begin
       and sp.district_id=v_district
   ) then raise exception 'ASSIGNED_TRIP_SATELLITE_REQUIRED'; end if;
 
-  if p_outbound_bus_id is not null and not exists (
-    select 1 from public.buses b where b.id=p_outbound_bus_id and b.tenant_id=v_tenant
-  ) then raise exception 'OUTBOUND_BUS_NOT_IN_TENANT'; end if;
-  if p_return_bus_id is not null and not exists (
-    select 1 from public.buses b where b.id=p_return_bus_id and b.tenant_id=v_tenant
-  ) then raise exception 'RETURN_BUS_NOT_IN_TENANT'; end if;
-
   -- One Node can only own one group on this trip; retries return/update it.
   select g.id into v_group from public.trip_chaperone_groups g
   where g.trip_id=p_trip_id and g.node_id=p_node_id
@@ -316,15 +307,13 @@ begin
 
   if v_group is null then
     insert into public.trip_chaperone_groups
-      (trip_id,node_id,satellite_id,outbound_bus_id,return_bus_id,tenant_id)
+      (trip_id,node_id,satellite_id,tenant_id)
     values
-      (p_trip_id,p_node_id,p_satellite_id,p_outbound_bus_id,p_return_bus_id,v_tenant)
+      (p_trip_id,p_node_id,p_satellite_id,v_tenant)
     returning id into v_group;
   else
     update public.trip_chaperone_groups
-    set satellite_id=p_satellite_id,
-        outbound_bus_id=p_outbound_bus_id,
-        return_bus_id=p_return_bus_id
+    set satellite_id=p_satellite_id
     where id=v_group;
   end if;
 
@@ -332,8 +321,73 @@ begin
 end;
 $$;
 
-revoke all on function public.central_create_trip_chaperone_group(uuid,uuid,uuid,uuid,uuid) from public,anon;
-grant execute on function public.central_create_trip_chaperone_group(uuid,uuid,uuid,uuid,uuid) to authenticated;
+revoke all on function public.central_create_trip_chaperone_group(uuid,uuid,uuid) from public,anon;
+grant execute on function public.central_create_trip_chaperone_group(uuid,uuid,uuid) to authenticated;
+
+-- Command links the approved group to buses only after the normal bus-trip
+-- handshake exists. This keeps fleet assignment authority with Command.
+create or replace function public.command_assign_trip_group_buses(
+  p_trip_id uuid,
+  p_group_id uuid,
+  p_outbound_bus_id uuid,
+  p_return_bus_id uuid default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path=public,pg_temp
+as $
+declare
+  v_tenant uuid;
+  v_district uuid;
+begin
+  if auth.uid() is null or public.get_my_role() is distinct from 'Command' then
+    raise exception 'COMMAND_AUTHORITY_REQUIRED' using errcode='42501';
+  end if;
+  select t.tenant_id,t.district_id into v_tenant,v_district
+  from public.trips t where t.id=p_trip_id and t.tenant_id=public.jwt_tenant_id()
+  for update;
+  if not found then raise exception 'TRIP_NOT_FOUND'; end if;
+  if not exists (
+    select 1 from public.staff_profiles sp
+    where sp.id=auth.uid() and sp.is_active is true and sp.archived_at is null
+      and sp.district_id=v_district
+      and (sp.tenant_id=v_tenant or sp.tenant_id is null)
+      and (sp.role='Command' or sp.roles @> array['Command']::text[])
+  ) then raise exception 'ACTIVE_COMMAND_STAFF_REQUIRED' using errcode='42501'; end if;
+
+  if not exists (
+    select 1 from public.trip_chaperone_groups g
+    where g.id=p_group_id and g.trip_id=p_trip_id and g.tenant_id=v_tenant
+  ) then raise exception 'TRIP_CHAPERONE_GROUP_NOT_FOUND'; end if;
+
+  if not exists (
+    select 1 from public.bus_trip_handshakes h
+    where h.trip_id=p_trip_id and h.bus_id=p_outbound_bus_id
+      and h.tenant_id=v_tenant
+  ) then raise exception 'OUTBOUND_BUS_HANDSHAKE_REQUIRED'; end if;
+
+  if p_return_bus_id is not null and not exists (
+    select 1 from public.bus_trip_handshakes h
+    where h.trip_id=p_trip_id and h.bus_id=p_return_bus_id
+      and h.tenant_id=v_tenant
+  ) then raise exception 'RETURN_BUS_HANDSHAKE_REQUIRED'; end if;
+
+  update public.trip_chaperone_groups
+  set outbound_bus_id=p_outbound_bus_id,
+      return_bus_id=p_return_bus_id
+  where id=p_group_id and trip_id=p_trip_id and tenant_id=v_tenant;
+
+  return jsonb_build_object(
+    'trip_id',p_trip_id,'group_id',p_group_id,
+    'outbound_bus_id',p_outbound_bus_id,
+    'return_bus_id',p_return_bus_id
+  );
+end;
+$;
+
+revoke all on function public.command_assign_trip_group_buses(uuid,uuid,uuid,uuid) from public,anon;
+grant execute on function public.command_assign_trip_group_buses(uuid,uuid,uuid,uuid) to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- 5) Assign only permissioned manifest students to a trip's Node/Satellite
