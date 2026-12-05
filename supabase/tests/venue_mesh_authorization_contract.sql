@@ -79,6 +79,20 @@ begin
     end if;
   end loop;
 
+  -- Unverified Command geometry must not drive operational boundary decisions.
+  if position(
+    'macro_fence_verification_status'
+    in pg_get_functiondef('public.venue_mesh_record_heartbeat(uuid,double precision,double precision,numeric,smallint,boolean,boolean,text,jsonb)'::regprocedure)
+  )=0 then
+    raise exception 'FAIL: heartbeat does not gate boundary geometry on Central verification';
+  end if;
+  if position(
+    'CENTRAL_VERIFIED_MACRO_FENCE_REQUIRED'
+    in pg_get_functiondef('public.satellite_mark_venue_arrival(uuid,double precision,double precision)'::regprocedure)
+  )=0 then
+    raise exception 'FAIL: venue arrival does not require Central-verified macro fence';
+  end if;
+
   -- Parent-consent and roster contracts must remain distinct.
   if not exists (
     select 1 from information_schema.columns
