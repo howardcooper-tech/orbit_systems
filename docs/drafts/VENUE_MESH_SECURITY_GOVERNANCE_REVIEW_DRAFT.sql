@@ -84,6 +84,11 @@ create trigger trg_deny_venue_mesh_fence_revision_mutation
 before update or delete on public.venue_mesh_fence_revisions
 for each row execute function public.deny_venue_mesh_fence_revision_mutation();
 
+-- IMPORTANT DEPLOYMENT GATE: before applying these REVOKEs, search every
+-- web/mobile/server caller for direct INSERT/UPDATE/DELETE on field_trip_venues.
+-- Migrate each legitimate write to a role-scoped RPC first. This repo-wide
+-- writer audit has NOT yet been completed; therefore this section is not approved
+-- for deployment in its current form.
 -- Authenticated users keep tenant-scoped SELECT only. All writes go through
 -- narrowly authorized SECURITY DEFINER RPCs below.
 revoke insert, update, delete, truncate on public.field_trip_venues
