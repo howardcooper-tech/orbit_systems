@@ -283,7 +283,6 @@ begin
     join public.parents pa on pa.id=gp.id
     where gp.id=p_node_id
       and (gp.tenant_id=v_tenant or gp.tenant_id is null)
-      and pa.tenant_id=v_tenant
       and pa.is_verified_node is true
       and pa.archived_at is null
   ) then raise exception 'VERIFIED_NODE_REQUIRED' using errcode='42501'; end if;
@@ -376,8 +375,11 @@ begin
   ) then raise exception 'TRIP_CHAPERONE_GROUP_NOT_READY'; end if;
 
   perform 1 from public.trip_manifest m
+  join public.field_trip_permissions fp
+    on fp.trip_id=m.trip_id and fp.student_id=m.student_id
+   and fp.tenant_id=v_tenant and fp.permission_status='RECEIVED'
   where m.trip_id=p_trip_id and m.student_id=any(p_student_ids)
-  for update;
+  for update of m;
   get diagnostics v_count=row_count;
   if v_count<>cardinality(p_student_ids) then
     raise exception 'ALL_STUDENTS_MUST_HAVE_PARENT_PERMISSION_AND_MANIFEST_ROWS';
