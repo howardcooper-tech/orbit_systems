@@ -60,6 +60,59 @@ For every rejected case, assert that both `venue_mesh_adoptions` and
 11. Revisions and verification events reject UPDATE and DELETE.
 12. Tenant A cannot read Tenant B revisions or verification events.
 
+
+## Field-trip initiation and roster workflow scenarios
+
+Run against an isolated Supabase branch with synthetic tenant, school, venue,
+teacher, guardian, student, bus, and Satellite records.
+
+1. Active Central initializes a field trip with a same-tenant venue. Expect one
+   trip, one transit session, one planned Venue Mesh session, and the Lead
+   Satellite in the transit roster.
+2. Central initializes with a missing or cross-tenant venue. Reject without
+   creating a trip.
+3. Inactive, archived, wrong-district, or non-Central caller initializes a trip.
+   Reject.
+4. Central submits a multi-class roster batch. Expect one teacher assignment per
+   class, one invitation per student, and the assigned teachers in the
+   transit-Satellite roster.
+5. A student appears twice in one class or across two classes. Reject the whole
+   batch; no partial assignments or invitations.
+6. A teacher/student belongs to another school or tenant. Reject the batch.
+7. An invitation is created but no guardian permission is submitted. Confirm no
+   `trip_manifest` row is created merely by invitation.
+8. The linked guardian submits permission through Point. Confirm permission
+   evidence is recorded and the manifest row is created as EXPECTED.
+9. A chaperone application is SUBMITTED or DENIED. Reject Node group creation.
+10. A verified Node with an APPROVED application and assigned Satellite can be
+    grouped. An unverified Node, wrong-trip application, inactive Satellite, or
+    cross-tenant actor is rejected.
+11. Central assigns manifest students to a group. Require a RECEIVED permission
+    row and existing manifest row for every student; missing/unpermissioned/
+    duplicate IDs reject the whole set.
+12. Command cannot link a bus to a group until the existing bus-trip handshake
+    exists. Central cannot call the Command bus-link RPC.
+13. A trip with incomplete permission, chaperone, group, bus, or fence stages
+    remains visibly incomplete; trip creation alone must not report operational
+    readiness.
+14. Repeated group-creation calls for the same trip/Node return/update the same
+    group and do not create duplicate Node groups.
+
+## Fence RPC scenarios
+
+- Command creates macro revision 1; revision and authenticated author are stored.
+- Central can read macro geometry and revision metadata but cannot edit it.
+- Central verifies/rejects the current macro revision; a subsequent Command
+  revision resets verification to UNVERIFIED.
+- Central creates the independent venue safety geometry. If it extends outside
+  macro perimeter or macro is absent, it remains a review state and is not
+  represented as active.
+- Command cannot create/revise Central safety geometry; Central cannot create or
+  revise the Command macro geometry.
+- Parking geometry is unchanged by all three fence RPCs.
+- Null, malformed, non-Polygon, invalid, self-intersecting, out-of-range or
+  excessive-area GeoJSON is rejected.
+
 ## Deployment gates
 
 - Inventory every client write path to `field_trip_venues` before revoking
