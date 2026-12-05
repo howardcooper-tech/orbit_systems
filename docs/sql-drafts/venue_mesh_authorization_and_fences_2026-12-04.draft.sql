@@ -533,11 +533,11 @@ grant select on public.venue_mesh_fence_verification_events to authenticated;
 create or replace function public.venue_mesh_deny_fence_revision_mutation()
 returns trigger language plpgsql
 set search_path=public,pg_temp
-as $
+as $$
 begin
   raise exception 'FENCE_REVISION_IS_APPEND_ONLY' using errcode='42501';
 end;
-$;
+$$;
 
 drop trigger if exists trg_venue_mesh_fence_revision_immutable
   on public.venue_mesh_fence_revisions;
