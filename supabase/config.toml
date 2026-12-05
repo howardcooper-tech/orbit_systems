@@ -1,7 +1,7 @@
-# Supabase local config — project_id is set by: supabase link --project-ref <ref>
-# Docs: https://supabase.com/docs/guides/cli/config
-
-project_id = "YOUR_PROJECT_REF"
+# Supabase local config — linked to Orbit Systems Production (US East).
+# This sets the CLI project target; it does not deploy or migrate the database.
+# Review every migration and backup before any production write.
+project_id = "aprspmeofvyaftsbnrry"
 
 [api]
 enabled = true
@@ -12,7 +12,7 @@ max_rows = 1000
 
 [db]
 port = 54322
-major_version = 15
+major_version = 17
 
 [db.migrations]
 # Phase SQL lives in orbit-phase1/2/3; optional copies go in ./migrations/
