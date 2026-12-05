@@ -113,6 +113,18 @@ teacher, guardian, student, bus, and Satellite records.
 - Null, malformed, non-Polygon, invalid, self-intersecting, out-of-range or
   excessive-area GeoJSON is rejected.
 
+
+15. A newly authored macro fence remains DRAFT/UNVERIFIED. Heartbeat reports
+    boundary UNKNOWN rather than OUTSIDE/INTERIOR and does not create an
+    unauthorized-exit incident based on an unverified polygon.
+16. Central verifies the current macro revision. Subsequent heartbeat boundary
+    evaluation uses that verified geometry.
+17. Command revises the macro fence after verification. Verification resets;
+    heartbeat returns UNKNOWN until Central verifies the new revision.
+18. Lead Satellite arrival marking is rejected until the trip has a current
+    Central-verified macro polygon, and is rejected when the reported point is
+    outside that polygon.
+
 ## Deployment gates
 
 - Inventory every client write path to `field_trip_venues` before revoking
