@@ -506,7 +506,23 @@ alter table public.venue_mesh_fence_revisions enable row level security;
 create policy venue_mesh_fence_revisions_tenant_read
   on public.venue_mesh_fence_revisions
   for select to authenticated
-  using (tenant_id=public.jwt_tenant_id());
+  using (
+    tenant_id=public.jwt_tenant_id()
+    and exists (
+      select 1
+      from public.trips t
+      join public.staff_profiles sp on sp.id=auth.uid()
+      where t.id=venue_mesh_fence_revisions.trip_id
+        and t.tenant_id=venue_mesh_fence_revisions.tenant_id
+        and sp.is_active is true and sp.archived_at is null
+        and sp.district_id=t.district_id
+        and (sp.tenant_id=t.tenant_id or sp.tenant_id is null)
+        and (
+          sp.role in ('Command','Central')
+          or sp.roles && array['Command','Central']::text[]
+        )
+    )
+  );
 revoke all on public.venue_mesh_fence_revisions from anon, authenticated;
 grant select on public.venue_mesh_fence_revisions to authenticated;
 
@@ -526,7 +542,23 @@ alter table public.venue_mesh_fence_verification_events enable row level securit
 create policy venue_mesh_fence_verification_events_tenant_read
   on public.venue_mesh_fence_verification_events
   for select to authenticated
-  using (tenant_id=public.jwt_tenant_id());
+  using (
+    tenant_id=public.jwt_tenant_id()
+    and exists (
+      select 1
+      from public.trips t
+      join public.staff_profiles sp on sp.id=auth.uid()
+      where t.id=venue_mesh_fence_verification_events.trip_id
+        and t.tenant_id=venue_mesh_fence_verification_events.tenant_id
+        and sp.is_active is true and sp.archived_at is null
+        and sp.district_id=t.district_id
+        and (sp.tenant_id=t.tenant_id or sp.tenant_id is null)
+        and (
+          sp.role in ('Command','Central')
+          or sp.roles && array['Command','Central']::text[]
+        )
+    )
+  );
 revoke all on public.venue_mesh_fence_verification_events from anon,authenticated;
 grant select on public.venue_mesh_fence_verification_events to authenticated;
 
