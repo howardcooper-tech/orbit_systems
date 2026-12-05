@@ -113,6 +113,15 @@ begin
     raise exception 'CENTRAL_AUTHORITY_REQUIRED' using errcode='42501';
   end if;
   v_tenant:=public.jwt_tenant_id();
+  if not exists (
+    select 1 from public.staff_profiles sp
+    join public.schools sc on sc.id=p_school_id
+    where sp.id=auth.uid() and sp.is_active is true and sp.archived_at is null
+      and sp.district_id=sc.district_id
+      and (sp.tenant_id=v_tenant or sp.tenant_id is null)
+      and (sp.role='Central' or sp.roles @> array['Central']::text[])
+      and sc.tenant_id=v_tenant
+  ) then raise exception 'ACTIVE_CENTRAL_SCHOOL_AUTHORITY_REQUIRED' using errcode='42501'; end if;
 
   if p_venue_id is null then raise exception 'FIELD_TRIP_VENUE_REQUIRED'; end if;
   if not exists (
@@ -189,6 +198,7 @@ begin
   if v_trip.trip_type not in ('Field_Trip','Athletics','Special_Event') then
     raise exception 'NOT_FIELD_TRIP';
   end if;
+  perform public.venue_mesh_assert_command_central(p_trip_id);
   if jsonb_typeof(p_classes)<>'array' or jsonb_array_length(p_classes)=0 then
     raise exception 'NONEMPTY_CLASS_ARRAY_REQUIRED';
   end if;
@@ -274,6 +284,7 @@ begin
   from public.trips t where t.id=p_trip_id and t.tenant_id=public.jwt_tenant_id()
   for update;
   if not found then raise exception 'TRIP_NOT_FOUND'; end if;
+  perform public.venue_mesh_assert_command_central(p_trip_id);
 
   if not exists (
     select 1
@@ -348,6 +359,7 @@ begin
   from public.trips t where t.id=p_trip_id and t.tenant_id=public.jwt_tenant_id()
   for update;
   if not found then raise exception 'TRIP_NOT_FOUND'; end if;
+  perform public.venue_mesh_assert_command_central(p_trip_id);
   if not exists (
     select 1 from public.staff_profiles sp
     where sp.id=auth.uid() and sp.is_active is true and sp.archived_at is null
@@ -414,6 +426,7 @@ begin
   from public.trips t where t.id=p_trip_id and t.tenant_id=public.jwt_tenant_id()
   for update;
   if not found then raise exception 'TRIP_NOT_FOUND'; end if;
+  perform public.venue_mesh_assert_command_central(p_trip_id);
 
   if p_student_ids is null or cardinality(p_student_ids)=0
      or array_position(p_student_ids,null) is not null then
