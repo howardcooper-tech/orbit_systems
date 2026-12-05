@@ -836,7 +836,7 @@ returns jsonb
 language plpgsql
 security definer
 set search_path=public,extensions,pg_temp
-as $
+as $$
 declare
   v_tenant uuid;
   v_session uuid;
@@ -954,7 +954,7 @@ begin
     'next_interval_seconds',v_interval,'role',v_role
   );
 end;
-$;
+$$;
 
 create or replace function public.satellite_mark_venue_arrival(
   p_trip_id uuid,
@@ -965,7 +965,7 @@ returns timestamptz
 language plpgsql
 security definer
 set search_path=public,extensions,pg_temp
-as $
+as $$
 declare
   v_hierarchy text;
   v_polygon geography;
@@ -1007,7 +1007,7 @@ begin
   if not found then raise exception 'TRIP_NOT_FOUND'; end if;
   return v_time;
 end;
-$;
+$$;
 
 
 commit;
