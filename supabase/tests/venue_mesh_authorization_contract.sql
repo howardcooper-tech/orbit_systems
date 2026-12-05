@@ -61,6 +61,36 @@ begin
       and tgname='trg_venue_mesh_fence_verification_event_immutable' and not tgisinternal
   ) then raise exception 'FAIL: verification-event immutability trigger missing'; end if;
 
+  -- Field-trip initiation and roster orchestration RPCs.
+  foreach v_fn in array array[
+    to_regprocedure('public.venue_mesh_get_fence_governance(uuid)'),
+    to_regprocedure('public.central_initialize_field_trip(text,date,uuid,text,uuid,uuid,text)'),
+    to_regprocedure('public.central_assign_field_trip_roster(uuid,jsonb)'),
+    to_regprocedure('public.central_create_trip_chaperone_group(uuid,uuid,uuid)'),
+    to_regprocedure('public.central_assign_trip_manifest_group(uuid,uuid,uuid[])'),
+    to_regprocedure('public.command_assign_trip_group_buses(uuid,uuid,uuid,uuid)')
+  ] loop
+    if v_fn is null then raise exception 'FAIL: field-trip workflow RPC missing'; end if;
+    if not has_function_privilege('authenticated',v_fn,'EXECUTE') then
+      raise exception 'FAIL: authenticated cannot execute workflow RPC %',v_fn;
+    end if;
+    if has_function_privilege('anon',v_fn,'EXECUTE') then
+      raise exception 'FAIL: anonymous execute privilege remains on workflow RPC %',v_fn;
+    end if;
+  end loop;
+
+  -- Parent-consent and roster contracts must remain distinct.
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema='public' and table_name='trip_manifest'
+      and column_name='assigned_group_id'
+  ) then raise exception 'FAIL: trip manifest group allocation column missing'; end if;
+  if not exists (
+    select 1 from information_schema.columns
+    where table_schema='public' and table_name='field_trip_permissions'
+      and column_name='permission_status'
+  ) then raise exception 'FAIL: permission status column missing'; end if;
+
   -- The adoption RPCs must remain callable only by authenticated users.
   foreach v_fn in array array[
     to_regprocedure('public.venue_mesh_begin_emergency_adoption(uuid,uuid,uuid,uuid[])'),
