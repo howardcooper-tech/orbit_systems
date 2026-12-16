@@ -420,8 +420,8 @@ Deno.serve(async (req: Request) => {
       const { data: request, error: requestError } = await db.from("orbit_roster_sync_requests").insert({
         tenant_id: actor.tenantId, source_id: batch.source_id, requested_by: actor.id,
         portal_source: actor.portal, sync_mode: "MANUAL", scope_type: batch.scope_type, scope_id: batch.scope_id,
-        status: "WAITING_FOR_CONNECTOR",
-        metadata: { intake_batch_id: batchId, dataset_type: batch.dataset_type, approved_by: actor.id, approved_at: new Date().toISOString(), staged_row_count: counts.valid },
+        status: batch.source_id ? "QUEUED" : "WAITING_FOR_CONNECTOR",
+        metadata: { intake_batch_id: batchId, dataset_type: batch.dataset_type, approved_by: actor.id, approved_at: new Date().toISOString(), staged_row_count: counts.valid, connector_ready: Boolean(batch.source_id) },
       }).select("id,status").single();
       if (requestError) return fail(req, "SYNC_QUEUE_FAILED", 500, "The approved batch could not be placed in the roster sync queue.");
       const { error } = await db.from("orbit_intake_batches").update({
