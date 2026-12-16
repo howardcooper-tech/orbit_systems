@@ -4,42 +4,49 @@ info:
   version: 1.0.0
   description: Shared tenant-scoped intake API for Central, Control, delegated Command, and future Bay clients.
 servers:
-  - url: /intake/v1
+  - url: /functions/v1/orbit-data-intake
 security:
   - bearerAuth: []
 paths:
   /batches:
+    get:
+      operationId: listIntakeBatches
+      summary: List recent batches in the caller's module scope
+      parameters:
+        - { in: query, name: portal, required: true, schema: { type: string, enum: [CENTRAL, CONTROL, COMMAND] } }
+        - { in: query, name: parentPortal, schema: { type: string, enum: [CENTRAL, CONTROL] } }
+      responses:
+        '200': { description: Recent intake batches }
+        '403': { description: Module scope denied }
     post:
-      operationId: createBatch
-      summary: Create a manual file or initial database migration batch
-      x-orbit-capability: intake.upload
+      operationId: createIntakeBatch
+      summary: Create a manual file, initial database migration, or recurring sync batch
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [mode, datasetType, sourceSystem]
+              required: [portalSource, datasetType, mode]
               properties:
-                mode: { type: string, enum: [manual_file, database_migration] }
-                datasetType: { type: string, enum: [students, guardians, employees, dispatch_personnel] }
-                sourceSystem: { type: string, minLength: 1, maxLength: 120 }
-                sourceProfileId: { type: string, format: uuid }
+                portalSource: { type: string, enum: [CENTRAL, CONTROL, COMMAND] }
+                parentPortal: { type: string, enum: [CENTRAL, CONTROL] }
+                datasetType: { type: string, enum: [STUDENTS, GUARDIANS, EMPLOYEES, DISPATCH_PERSONNEL] }
+                mode: { type: string, enum: [MANUAL_FILE, DATABASE_MIGRATION, RECURRING_SYNC] }
+                sourceId: { type: string, format: uuid }
                 idempotencyKey: { type: string, minLength: 16, maxLength: 128 }
       responses:
-        '201': { description: Batch created in quarantined state }
-        '401': { description: Authentication required }
-        '403': { description: Capability or tenant scope denied }
-        '409': { description: Idempotency conflict }
+        '201': { description: Batch created }
+        '400': { description: Invalid batch request }
+        '403': { description: Module scope denied }
   /batches/{batchId}/upload:
     post:
-      operationId: uploadBatchFile
-      x-orbit-capability: intake.upload
+      operationId: uploadIntakeFile
+      summary: Quarantine a CSV or XLSX upload
       parameters:
-        - in: path
-          name: batchId
-          required: true
-          schema: { type: string, format: uuid }
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -48,167 +55,118 @@ paths:
               type: object
               required: [file]
               properties:
-                file: { type: string, format: binary, description: CSV or XLSX only; bounded size and content inspection }
+                file: { type: string, format: binary }
       responses:
-        '202': { description: File quarantined for server-side parsing }
-        '400': { description: Unsupported or invalid file }
-        '403': { description: Capability or tenant scope denied }
+        '202': { description: File quarantined }
+        '413': { description: File exceeds configured bounds }
+        '415': { description: Unsupported file type }
   /batches/{batchId}/parse:
     post:
-      operationId: parseBatch
-      x-orbit-capability: intake.validate
+      operationId: parseIntakeFile
       parameters:
-        - in: path
-          name: batchId
-          required: true
-          schema: { type: string, format: uuid }
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
       responses:
-        '202': { description: Parse job accepted }
-        '409': { description: Batch is not in a parseable state }
+        '202': { description: Server-side parse and private staging accepted }
+        '409': { description: Batch state invalid }
   /batches/{batchId}/mapping:
     put:
-      operationId: saveBatchMapping
-      x-orbit-capability: intake.configure_mapping
+      operationId: saveIntakeMapping
       parameters:
-        - in: path
-          name: batchId
-          required: true
-          schema: { type: string, format: uuid }
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [datasetType, mappingVersion, fields]
+              required: [mapping]
               properties:
-                datasetType: { type: string }
-                mappingVersion: { type: integer, minimum: 1 }
-                fields:
+                mapping:
                   type: object
+                  description: Canonical field name to exact uploaded header mapping.
                   additionalProperties: { type: string, maxLength: 128 }
       responses:
         '200': { description: Mapping saved }
-        '403': { description: Capability or tenant scope denied }
+        '400': { description: Unsupported mapping field }
   /batches/{batchId}/validate:
     post:
-      operationId: validateBatch
-      x-orbit-capability: intake.validate
+      operationId: validateIntakeBatch
       parameters:
-        - in: path
-          name: batchId
-          required: true
-          schema: { type: string, format: uuid }
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
       responses:
-        '202': { description: Validation and delta calculation accepted }
-        '409': { description: Batch is not ready for validation }
+        '200': { description: Validation counts and safe field-level issues }
+        '409': { description: Mapping or batch state is incomplete }
+  /batches/{batchId}/approve:
+    post:
+      operationId: approveIntakeBatch
+      summary: Approve validated staged data into the existing roster-sync queue
+      parameters:
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
+      responses:
+        '202': { description: Batch approved and roster-sync request queued }
+        '409': { description: Invalid or duplicate rows require resolution }
   /batches/{batchId}:
     get:
-      operationId: getBatch
-      x-orbit-capability: intake.view
+      operationId: getIntakeBatch
       parameters:
-        - in: path
-          name: batchId
-          required: true
-          schema: { type: string, format: uuid }
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
       responses:
-        '200':
-          description: Batch summary, counts, and sanitized validation report
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [contractVersion, batchId, status, counts]
-                properties:
-                  contractVersion: { type: string, const: '1.0' }
-                  batchId: { type: string, format: uuid }
-                  status: { type: string, enum: [created, quarantined, parsed, mapped, validated, awaiting_review, committed, rejected, cancelled, failed] }
-                  counts:
-                    type: object
-                    properties:
-                      total: { type: integer, minimum: 0 }
-                      creates: { type: integer, minimum: 0 }
-                      updates: { type: integer, minimum: 0 }
-                      unchanged: { type: integer, minimum: 0 }
-                      conflicts: { type: integer, minimum: 0 }
-                      errors: { type: integer, minimum: 0 }
+        '200': { description: Batch metadata and up to 200 normalized staged rows }
         '404': { description: Batch not found in caller scope }
-  /batches/{batchId}/commit:
-    post:
-      operationId: commitBatch
-      x-orbit-capability: intake.commit
-      parameters:
-        - in: path
-          name: batchId
-          required: true
-          schema: { type: string, format: uuid }
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [confirm, idempotencyKey]
-              properties:
-                confirm: { type: boolean, const: true }
-                idempotencyKey: { type: string, minLength: 16, maxLength: 128 }
-      responses:
-        '202': { description: Commit accepted for atomic application }
-        '409': { description: Validation expired, conflicts unresolved, or already committed }
-        '403': { description: Commit capability denied }
   /sources:
+    get:
+      operationId: listIntakeSources
+      parameters:
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
+      responses:
+        '200': { description: Caller-scoped source profiles; no credentials returned }
     post:
-      operationId: createSourceProfile
-      x-orbit-capability: intake.manage_sources
-      description: Creates a disabled source profile. Secrets are registered through a server-side secret manager and never accepted in this API payload.
+      operationId: createPostgresIntakeSource
+      summary: Test and register an allowlisted read-only PostgreSQL source
+      description: The connectionString is write-only input. It is encrypted in Supabase Vault and never returned or logged. Host must be in the server-side allowlist.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [sourceType, displayName]
+              required: [portalSource, sourceCode, displayName, connectionString, schemaName, tableName, keyColumn, datasetType, mapping]
               properties:
-                sourceType: { type: string, enum: [postgresql, mysql, sqlserver, oracle, managed_export] }
-                displayName: { type: string, minLength: 1, maxLength: 120 }
-                secretReference: { type: string, description: Opaque server-side secret identifier only }
-                databaseLabel: { type: string, maxLength: 120 }
+                portalSource: { type: string, enum: [CENTRAL, CONTROL, COMMAND] }
+                parentPortal: { type: string, enum: [CENTRAL, CONTROL] }
+                sourceCode: { type: string, minLength: 2, maxLength: 40 }
+                displayName: { type: string, maxLength: 120 }
+                connectionString: { type: string, writeOnly: true }
+                schemaName: { type: string, default: public }
+                tableName: { type: string }
+                keyColumn: { type: string }
+                updatedAtColumn: { type: string }
+                datasetType: { type: string, enum: [STUDENTS, GUARDIANS, EMPLOYEES, DISPATCH_PERSONNEL] }
+                mapping:
+                  type: object
+                  additionalProperties: { type: string }
       responses:
-        '201': { description: Disabled source profile created }
-        '403': { description: Capability denied }
-  /sources/{sourceId}/test:
-    post:
-      operationId: testSourceProfile
-      x-orbit-capability: intake.manage_sources
-      parameters:
-        - in: path
-          name: sourceId
-          required: true
-          schema: { type: string, format: uuid }
-      responses:
-        '202': { description: Server-side bounded connection test accepted }
-        '403': { description: Capability denied }
-  /sources/{sourceId}/migrations:
-    post:
-      operationId: startInitialMigration
-      x-orbit-capability: intake.upload
-      parameters:
-        - in: path
-          name: sourceId
-          required: true
-          schema: { type: string, format: uuid }
-      responses:
-        '202': { description: Initial read-only extraction accepted }
-        '409': { description: Source is disabled or not verified }
+        '201': { description: Verified source registered; connection details omitted }
+        '403': { description: Host not allowlisted or source account not read-only }
+        '503': { description: Database connector host allowlist not configured }
   /sources/{sourceId}/schedule:
     put:
-      operationId: configureSyncSchedule
-      x-orbit-capability: intake.manage_schedules
+      operationId: saveIntakeSchedulePreference
       parameters:
-        - in: path
-          name: sourceId
-          required: true
-          schema: { type: string, format: uuid }
+        - { in: path, name: sourceId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -219,22 +177,18 @@ paths:
               properties:
                 enabled: { type: boolean }
                 cadence: { type: string, enum: [hourly, daily, weekly] }
-                timezone: { type: string, maxLength: 64 }
       responses:
-        '200': { description: Schedule saved; enabling requires a verified source }
-        '403': { description: Capability denied }
-  /sources/{sourceId}/sync:
+        '200': { description: Schedule preference saved; automatic execution remains disabled until a scheduled worker is configured }
+  /batches/{batchId}/sync:
     post:
-      operationId: runSyncNow
-      x-orbit-capability: intake.manage_sources
+      operationId: stageDatabaseSync
       parameters:
-        - in: path
-          name: sourceId
-          required: true
-          schema: { type: string, format: uuid }
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string } }
+        - { in: query, name: parentPortal, schema: { type: string } }
       responses:
-        '202': { description: Bounded idempotent sync run accepted }
-        '409': { description: Source disabled or another run holds the source lease }
+        '202': { description: Read-only source rows staged for full or watermark-based delta review }
+        '409': { description: Connector or watermark is not ready }
 components:
   securitySchemes:
     bearerAuth:
