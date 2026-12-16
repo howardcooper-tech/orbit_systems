@@ -24,7 +24,7 @@ function headers(req: Request) {
     "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
     "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
   };
-  if (origin && originAllowlist.includes(origin)) h["Access-Control-Allow-Origin"] = origin;
+  if (origin && (!originAllowlist.length || originAllowlist.includes(origin))) h["Access-Control-Allow-Origin"] = originAllowlist.length ? origin : "*";
   return h;
 }
 function reply(req: Request, body: unknown, status = 200) {
@@ -429,6 +429,14 @@ Deno.serve(async (req: Request) => {
         reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       }).eq("id", batchId).eq("tenant_id", actor.tenantId);
       if (error) return fail(req, "BATCH_APPROVAL_FAILED", 500, "The batch approval could not be recorded.");
+      if (batch.source_id && batch.source_watermark) {
+        const { data: source } = await db.from("orbit_integration_sources").select("configuration").eq("id", batch.source_id).eq("tenant_id", actor.tenantId).maybeSingle();
+        const cfg = source && isObject(source.configuration) ? source.configuration : {};
+        await db.from("orbit_integration_sources").update({
+          configuration: { ...cfg, last_sync_watermark: batch.source_watermark, last_staged_batch_id: batchId, last_staged_at: new Date().toISOString() },
+          updated_at: new Date().toISOString(),
+        }).eq("id", batch.source_id).eq("tenant_id", actor.tenantId);
+      }
       await audit(db, actor, batchId, "INTAKE_BATCH_APPROVED_FOR_SYNC", { sync_request_id: request.id, staged_row_count: counts.valid });
       return reply(req, { ok: true, batchId, status: "APPROVED_FOR_SYNC", syncRequestId: request.id, connectorStatus: "WAITING_FOR_CONNECTOR", note: "The batch is approved and queued. Canonical roster writes remain disabled until the tenant's source adapter and field reconciliation are enabled." }, 202);
     }
