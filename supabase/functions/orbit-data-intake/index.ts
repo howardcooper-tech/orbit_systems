@@ -1,14 +1,11 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import ExcelJS from "npm:exceljs@4.4.0";
+import { MAX_ROWS, MAX_COLUMNS, MAX_CELL, parseCsv, parseWorkbook, rowsToObjects, requiredByDataset, normalizeRow } from "./parser.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const MAX_BYTES = 10 * 1024 * 1024;
-const MAX_ROWS = 5000;
-const MAX_COLUMNS = 64;
-const MAX_CELL = 2048;
 const BUCKET = "orbit-intake-quarantine";
 
 type Portal = "CENTRAL" | "CONTROL" | "COMMAND" | "BAY";
@@ -103,72 +100,6 @@ async function authorize(req: Request, portalInput: unknown, parentPortalInput: 
     return { error: { code: "BAY_INTAKE_NOT_ENABLED", status: 403, message: "Bay intake is reserved for a future capability grant." } };
   }
   return { actor: { id: authData.user.id, tenantId: tenant, role: r, contractorId: staff.contractor_id, schoolId: staff.school_id, portal, parentPortal: portal === "COMMAND" ? parentPortal : null } };
-}
-function parseCsv(input: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [], cell = "", quoted = false;
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (quoted) {
-      if (ch === '"' && input[i + 1] === '"') { cell += '"'; i++; }
-      else if (ch === '"') quoted = false;
-      else cell += ch;
-    } else if (ch === '"' && cell.length === 0) quoted = true;
-    else if (ch === ",") { row.push(cell); cell = ""; }
-    else if (ch === "\n") { row.push(cell.replace(/\r$/, "")); rows.push(row); row = []; cell = ""; }
-    else cell += ch;
-    if (cell.length > MAX_CELL) throw new Error("CELL_TOO_LARGE");
-  }
-  if (quoted) throw new Error("MALFORMED_CSV");
-  if (cell.length || row.length) { row.push(cell.replace(/\r$/, "")); rows.push(row); }
-  return rows.filter((r) => r.some((v) => v.trim() !== ""));
-}
-async function parseWorkbook(bytes: Uint8Array): Promise<string[][]> {
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(bytes);
-  const sheet = workbook.worksheets[0];
-  if (!sheet) throw new Error("EMPTY_WORKBOOK");
-  if (sheet.rowCount > MAX_ROWS + 1 || sheet.columnCount > MAX_COLUMNS) throw new Error("FILE_LIMIT_EXCEEDED");
-  const rows: string[][] = [];
-  sheet.eachRow({ includeEmpty: false }, (r) => {
-    const values: string[] = [];
-    r.eachCell({ includeEmpty: true }, (cell, col) => {
-      if (col > MAX_COLUMNS) throw new Error("FILE_LIMIT_EXCEEDED");
-      const v = cell.value;
-      if (v && typeof v === "object" && ("formula" in v || "sharedFormula" in v || "hyperlink" in v)) throw new Error("FORMULA_OR_LINK_NOT_ALLOWED");
-      const text = v == null ? "" : String(v);
-      if (text.length > MAX_CELL) throw new Error("CELL_TOO_LARGE");
-      values[col - 1] = text;
-    });
-    rows.push(values.map((v) => v ?? ""));
-  });
-  return rows;
-}
-function rowsToObjects(rows: string[][]) {
-  if (!rows.length) throw new Error("EMPTY_FILE");
-  const headers = rows[0].map((h) => h.trim());
-  if (!headers.length || headers.length > MAX_COLUMNS || headers.some((h) => !h) ||
-      new Set(headers.map((h) => h.toLowerCase())).size !== headers.length) throw new Error("INVALID_HEADERS");
-  if (rows.length - 1 > MAX_ROWS) throw new Error("ROW_LIMIT_EXCEEDED");
-  return rows.slice(1).map((values, i) => {
-    if (values.length > MAX_COLUMNS) throw new Error("COLUMN_LIMIT_EXCEEDED");
-    const obj: Record<string, string> = {};
-    headers.forEach((h, index) => { obj[h] = (values[index] ?? "").trim(); });
-    return { rowNumber: i + 2, raw: obj };
-  });
-}
-const requiredByDataset: Record<Dataset, string[]> = {
-  STUDENTS: ["source_student_id", "full_name", "school_code"],
-  GUARDIANS: ["source_person_id", "email", "relationship", "source_student_id"],
-  EMPLOYEES: ["employee_id", "full_name", "role"],
-  DISPATCH_PERSONNEL: ["employee_id", "full_name", "role"],
-};
-function normalizeRow(raw: Record<string, string>, mapping: Record<string, string>) {
-  const out: Record<string, string> = {};
-  for (const [field, header] of Object.entries(mapping)) {
-    if (typeof header === "string" && Object.hasOwn(raw, header)) out[field] = raw[header];
-  }
-  return out;
 }
 async function audit(db: SupabaseClient, actor: Actor, batchId: string, eventType: string, eventData: Record<string, unknown> = {}) {
   const { error } = await db.from("orbit_intake_audit_events").insert({
