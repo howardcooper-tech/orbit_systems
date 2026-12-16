@@ -25,6 +25,7 @@ DECLARE
   v_created integer := 0;
   v_updated integer := 0;
   v_total integer := 0;
+  v_was_existing boolean := false;
 BEGIN
   IF coalesce(auth.jwt()->>'role','') <> 'service_role' THEN
     RAISE EXCEPTION 'SERVICE_ROLE_REQUIRED' USING ERRCODE='42501';
@@ -94,6 +95,7 @@ BEGIN
       RAISE EXCEPTION 'STUDENT_OUTSIDE_ASSIGNED_SCHOOL' USING ERRCODE='42501';
     END IF;
 
+    v_was_existing := false;
     SELECT e.tenant_id,e.school_id INTO v_existing_tenant,v_existing_school
     FROM public.student_sis_enrollment e
     WHERE e.sis_student_id=v_sis_id
@@ -106,6 +108,7 @@ BEGIN
       SET full_name=v_name,enrollment_status=v_enrollment_status,updated_at=clock_timestamp()
       WHERE sis_student_id=v_sis_id AND tenant_id=p_tenant_id;
       v_updated := v_updated + 1;
+      v_was_existing := true;
     ELSE
       INSERT INTO public.student_sis_enrollment (
         sis_student_id,school_id,enrollment_status,full_name,tenant_id,demographics_source
@@ -129,7 +132,7 @@ BEGIN
     END IF;
 
     UPDATE public.orbit_intake_staged_rows
-    SET row_status='APPROVED',change_action=CASE WHEN v_existing_tenant IS NULL THEN 'CREATE' ELSE 'UPDATE' END
+    SET row_status='APPROVED',change_action=CASE WHEN v_was_existing THEN 'UPDATE' ELSE 'CREATE' END
     WHERE id=v_row.id AND tenant_id=p_tenant_id;
   END LOOP;
 
