@@ -79,6 +79,10 @@
         {
           "file": "05_orbit_data_intake_audit_hardening.sql",
           "note": "Tighten service-role table privileges; keep intake audit append-only."
+        },
+        {
+          "file": "06_orbit_data_intake_student_commit.sql",
+          "note": "Atomic tenant-scoped student SIS promotion after validated review; no Auth or guardian binding."
         }
       ]
     },
