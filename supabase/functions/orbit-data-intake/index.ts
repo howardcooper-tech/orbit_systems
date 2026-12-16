@@ -72,6 +72,9 @@ async function authorize(req: Request, portalInput: unknown, parentPortalInput: 
   if (portal === "CENTRAL" && !["Central", "Superintendent", "Principal"].includes(r)) {
     return { error: { code: "CENTRAL_INTAKE_AUTHORITY_REQUIRED", status: 403, message: "Central intake requires an authorized district or school administrator." } };
   }
+  if (portal === "CENTRAL" && r === "Principal" && !staff.school_id) {
+    return { error: { code: "CENTRAL_SCHOOL_SCOPE_REQUIRED", status: 403, message: "Principal intake requires an assigned school." } };
+  }
   let parentPortal: "CENTRAL" | "CONTROL" | null = null;
   if (portal === "COMMAND") {
     parentPortal = String(parentPortalInput ?? "CENTRAL").toUpperCase() as "CENTRAL" | "CONTROL";
@@ -110,7 +113,10 @@ async function audit(db: SupabaseClient, actor: Actor, batchId: string, eventTyp
 }
 async function getBatch(db: SupabaseClient, actor: Actor, batchId: string) {
   let query = db.from("orbit_intake_batches").select("*").eq("id", batchId).eq("tenant_id", actor.tenantId);
-  if (actor.portal === "CENTRAL") query = query.or("portal_source.eq.CENTRAL,and(portal_source.eq.COMMAND,parent_portal.eq.CENTRAL)");
+  if (actor.portal === "CENTRAL") {
+    query = query.or("portal_source.eq.CENTRAL,and(portal_source.eq.COMMAND,parent_portal.eq.CENTRAL)");
+    if (actor.role === "Principal") query = query.eq("scope_type", "SCHOOL").eq("scope_id", actor.schoolId);
+  }
   else if (actor.portal === "CONTROL") query = query.or("portal_source.eq.CONTROL,and(portal_source.eq.COMMAND,parent_portal.eq.CONTROL)").eq("scope_type", "CONTRACTOR").eq("scope_id", actor.contractorId);
   else query = query.eq("portal_source", actor.portal);
   if (actor.portal === "COMMAND") query = query.eq("parent_portal", actor.parentPortal);
@@ -179,7 +185,10 @@ Deno.serve(async (req: Request) => {
   try {
     if (req.method === "GET" && action === "batches") {
       let query = db.from("orbit_intake_batches").select("id,portal_source,parent_portal,dataset_type,intake_mode,status,counts,created_at,updated_at,sync_request_id").eq("tenant_id", actor.tenantId).order("created_at", { ascending: false }).limit(100);
-      if (actor.portal === "CENTRAL") query = query.or("portal_source.eq.CENTRAL,and(portal_source.eq.COMMAND,parent_portal.eq.CENTRAL)");
+      if (actor.portal === "CENTRAL") {
+        query = query.or("portal_source.eq.CENTRAL,and(portal_source.eq.COMMAND,parent_portal.eq.CENTRAL)");
+        if (actor.role === "Principal") query = query.eq("scope_type", "SCHOOL").eq("scope_id", actor.schoolId);
+      }
       else if (actor.portal === "CONTROL") query = query.or("portal_source.eq.CONTROL,and(portal_source.eq.COMMAND,parent_portal.eq.CONTROL)").eq("scope_type", "CONTRACTOR").eq("scope_id", actor.contractorId);
       else query = query.eq("portal_source", actor.portal);
       if (actor.portal === "COMMAND") query = query.eq("parent_portal", actor.parentPortal);
@@ -196,7 +205,9 @@ Deno.serve(async (req: Request) => {
         const cfg = isObject(source.configuration) ? source.configuration : {};
         if (cfg.intake_owner_portal !== actor.portal && !(actor.portal === "CENTRAL" && cfg.intake_owner_portal === "COMMAND" && cfg.parent_portal === "CENTRAL") &&
             !(actor.portal === "CONTROL" && cfg.intake_owner_portal === "COMMAND" && cfg.parent_portal === "CONTROL")) return false;
-        return actor.portal !== "CONTROL" || cfg.scope_id === actor.contractorId;
+        if (actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") return cfg.scope_id === actor.contractorId;
+        if (actor.portal === "CENTRAL" && actor.role === "Principal") return cfg.scope_type === "SCHOOL" && cfg.scope_id === actor.schoolId;
+        return true;
       });
       return reply(req, { ok: true, sources: visible });
     }
@@ -226,8 +237,8 @@ Deno.serve(async (req: Request) => {
         return fail(req, mapped.code, mapped.status, mapped.message);
       }
       const providerType = actor.portal === "CENTRAL" || (actor.portal === "COMMAND" && actor.parentPortal === "CENTRAL") ? "SIS" : "IDENTITY";
-      const scopeType = actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : "DISTRICT";
-      const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : actor.tenantId;
+      const scopeType = actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : actor.role === "Principal" ? "SCHOOL" : "DISTRICT";
+      const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : scopeType === "SCHOOL" ? actor.schoolId : actor.tenantId;
       const configuration = {
         connector_type: "POSTGRESQL", connector_status: "VERIFIED", read_only_verified: true,
         verified_at: new Date().toISOString(), source_schema: schemaName, source_table: tableName,
@@ -267,7 +278,7 @@ Deno.serve(async (req: Request) => {
       const configuration = isObject(source.configuration) ? source.configuration : {};
       if (configuration.intake_owner_portal !== actor.portal ||
           (actor.portal === "COMMAND" && configuration.parent_portal !== actor.parentPortal) ||
-          ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && configuration.scope_id !== actor.contractorId)) throw new Error("SOURCE_NOT_FOUND");
+          ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && configuration.scope_id !== actor.contractorId) || (actor.portal === "CENTRAL" && actor.role === "Principal" && (configuration.scope_type !== "SCHOOL" || configuration.scope_id !== actor.schoolId))) throw new Error("SOURCE_NOT_FOUND");
       const nextConfig = { ...configuration, schedule_requested: body.enabled === true, schedule_cadence: cadence, roster_sync_enabled: false, connector_status: "NOT_CONFIGURED" };
       const { error } = await db.from("orbit_integration_sources").update({ configuration: nextConfig, updated_at: new Date().toISOString() }).eq("id", sourceId).eq("tenant_id", actor.tenantId);
       if (error) return fail(req, "SCHEDULE_SAVE_FAILED", 500, "The requested sync schedule could not be saved.");
@@ -285,7 +296,7 @@ Deno.serve(async (req: Request) => {
       if (idempotencyKey && (idempotencyKey.length < 16 || idempotencyKey.length > 128)) return fail(req, "INVALID_IDEMPOTENCY_KEY", 400, "The idempotency key must be 16–128 characters.");
       const allowedDatasets: Dataset[] = ["STUDENTS", "GUARDIANS", "EMPLOYEES", "DISPATCH_PERSONNEL"];
       if (!allowedDatasets.includes(dataset) || !["MANUAL_FILE", "DATABASE_MIGRATION", "RECURRING_SYNC"].includes(mode)) return fail(req, "INVALID_BATCH_REQUEST", 400, "Choose a supported dataset and intake mode.");
-      const scopeType = actor.portal === "CONTROL" || (actor.portal === "COMMAND" && actor.parentPortal === "CONTROL") ? "CONTRACTOR" : actor.portal === "COMMAND" ? (actor.schoolId ? "SCHOOL" : "DISTRICT") : actor.portal === "CENTRAL" ? "DISTRICT" : "TENANT";
+      const scopeType = actor.portal === "CONTROL" || (actor.portal === "COMMAND" && actor.parentPortal === "CONTROL") ? "CONTRACTOR" : actor.portal === "COMMAND" ? (actor.schoolId ? "SCHOOL" : "DISTRICT") : actor.portal === "CENTRAL" ? (actor.role === "Principal" ? "SCHOOL" : "DISTRICT") : "TENANT";
       const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : scopeType === "SCHOOL" ? actor.schoolId : actor.tenantId;
       if ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && !scopeId) return fail(req, "CONTROL_CONTRACTOR_SCOPE_REQUIRED", 403, "The staff member has no contractor assignment.");
       const sourceId = typeof body.sourceId === "string" ? body.sourceId : null;
@@ -295,7 +306,7 @@ Deno.serve(async (req: Request) => {
         const cfg = source && isObject(source.configuration) ? source.configuration : {};
         if (sourceError || !source || cfg.intake_owner_portal !== actor.portal ||
             (actor.portal === "COMMAND" && cfg.parent_portal !== actor.parentPortal) ||
-            ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && cfg.scope_id !== actor.contractorId)) return fail(req, "SOURCE_NOT_FOUND", 404, "The source profile is not available in this module and tenant scope.");
+            ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && cfg.scope_id !== actor.contractorId) || (actor.portal === "CENTRAL" && actor.role === "Principal" && (cfg.scope_type !== "SCHOOL" || cfg.scope_id !== actor.schoolId))) return fail(req, "SOURCE_NOT_FOUND", 404, "The source profile is not available in this module and tenant scope.");
       }
       const { data, error } = await db.from("orbit_intake_batches").insert({
         tenant_id: actor.tenantId, created_by: actor.id, portal_source: actor.portal, parent_portal: actor.parentPortal,
