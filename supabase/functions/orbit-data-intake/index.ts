@@ -305,6 +305,9 @@ Deno.serve(async (req: Request) => {
       if (idempotencyKey && (idempotencyKey.length < 16 || idempotencyKey.length > 128)) return fail(req, "INVALID_IDEMPOTENCY_KEY", 400, "The idempotency key must be 16–128 characters.");
       const allowedDatasets: Dataset[] = ["STUDENTS", "GUARDIANS", "EMPLOYEES", "DISPATCH_PERSONNEL"];
       if (!allowedDatasets.includes(dataset) || !["MANUAL_FILE", "DATABASE_MIGRATION", "RECURRING_SYNC"].includes(mode)) return fail(req, "INVALID_BATCH_REQUEST", 400, "Choose a supported dataset and intake mode.");
+      if ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && !["EMPLOYEES", "DISPATCH_PERSONNEL"].includes(dataset)) {
+        return fail(req, "CONTROL_DATASET_NOT_ALLOWED", 403, "Control intake is limited to employee and dispatch personnel records.");
+      }
       const scopeType = actor.portal === "CONTROL" || (actor.portal === "COMMAND" && actor.parentPortal === "CONTROL") ? "CONTRACTOR" : actor.portal === "COMMAND" ? (actor.schoolId ? "SCHOOL" : "DISTRICT") : actor.portal === "CENTRAL" ? (actor.role === "Principal" ? "SCHOOL" : "DISTRICT") : "TENANT";
       const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : scopeType === "SCHOOL" ? actor.schoolId : actor.tenantId;
       if ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && !scopeId) return fail(req, "CONTROL_CONTRACTOR_SCOPE_REQUIRED", 403, "The staff member has no contractor assignment.");
@@ -399,6 +402,14 @@ Deno.serve(async (req: Request) => {
       const { data: staged, error } = await db.from("orbit_intake_staged_rows").select("id,row_number,raw_payload").eq("tenant_id", actor.tenantId).eq("batch_id", batchId).order("row_number");
       if (error || !staged) return fail(req, "STAGING_READ_FAILED", 500, "Staged rows could not be read.");
       const required = requiredByDataset[batch.dataset_type as Dataset];
+      const schoolCodes = new Set<string>();
+      if (batch.dataset_type === "STUDENTS") {
+        let schoolQuery = db.from("schools").select("school_code,id").eq("district_id", actor.tenantId).eq("tenant_id", actor.tenantId);
+        if (batch.scope_type === "SCHOOL") schoolQuery = schoolQuery.eq("id", batch.scope_id);
+        const { data: schools, error: schoolError } = await schoolQuery;
+        if (schoolError) return fail(req, "SCHOOL_SCOPE_LOOKUP_FAILED", 500, "School scope could not be verified.");
+        for (const school of schools ?? []) schoolCodes.add(String(school.school_code));
+      }
       const seen = new Set<string>();
       let valid = 0, invalid = 0, duplicates = 0;
       const updates: Array<Record<string, unknown>> = [];
@@ -406,6 +417,9 @@ Deno.serve(async (req: Request) => {
         const normalized = normalizeRow(row.raw_payload as Record<string,string>, mapping);
         const issues: Array<{ field: string; code: string }> = [];
         for (const field of required) if (!normalized[field]?.trim()) issues.push({ field, code: "REQUIRED_FIELD_MISSING" });
+        if (batch.dataset_type === "STUDENTS" && normalized.school_code && !schoolCodes.has(normalized.school_code)) {
+          issues.push({ field: "school_code", code: "SCHOOL_CODE_OUTSIDE_TENANT_OR_SCOPE" });
+        }
         const keyField = batch.dataset_type === "STUDENTS" ? "source_student_id" : batch.dataset_type === "GUARDIANS" ? "source_person_id" : "employee_id";
         const key = normalized[keyField]?.trim().toLowerCase() ?? "";
         if (key && seen.has(key)) issues.push({ field: keyField, code: "DUPLICATE_SOURCE_KEY_IN_BATCH" });
@@ -430,8 +444,27 @@ Deno.serve(async (req: Request) => {
       return reply(req, { ok: true, batchId, status, counts, note: "Validation does not create Auth users, student accounts, guardian bindings, or employee login accounts." });
     }
 
+    if (req.method === "POST" && batchId && action === "commit") {
+      const batch = await getBatch(db, actor, batchId);
+      if (body.confirm !== true) return fail(req, "EXPLICIT_CONFIRMATION_REQUIRED", 400, "Confirm the student roster commit.");
+      if (batch.dataset_type !== "STUDENTS" || batch.status !== "VALIDATED") throw new Error("BATCH_STATE_INVALID");
+      const { data, error } = await db.rpc("orbit_intake_commit_students", {
+        p_tenant_id: actor.tenantId, p_batch_id: batchId, p_actor_id: actor.id,
+      });
+      if (error) {
+        const message = String(error.message ?? "");
+        const code = message.includes("SCHOOL_CODE_NOT_FOUND") ? "SCHOOL_CODE_NOT_FOUND" :
+          message.includes("STUDENT_OUTSIDE_ASSIGNED_SCHOOL") ? "STUDENT_OUTSIDE_ASSIGNED_SCHOOL" :
+          message.includes("EXISTING_STUDENT") ? "EXISTING_STUDENT_CONFLICT" :
+          message.includes("STUDENT_COMMIT_PORTAL_NOT_ALLOWED") ? "STUDENT_COMMIT_PORTAL_NOT_ALLOWED" : "STUDENT_COMMIT_FAILED";
+        return fail(req, code, 409, "The student batch was not committed. Resolve the school, tenant, or existing-record conflict and retry.");
+      }
+      return reply(req, { ok: true, batchId, status: "COMMITTED", result: data }, 200);
+    }
+
     if (req.method === "POST" && batchId && action === "approve") {
       const batch = await getBatch(db, actor, batchId);
+      if (batch.dataset_type === "STUDENTS") return fail(req, "STUDENT_COMMIT_ROUTE_REQUIRED", 409, "Student rosters must use the atomic SIS commit action after validation.");
       if (!["VALIDATED", "AWAITING_REVIEW"].includes(batch.status)) throw new Error("BATCH_STATE_INVALID");
       const counts = isObject(batch.counts) ? batch.counts : {};
       if (Number(counts.invalid ?? 0) > 0 || Number(counts.duplicates ?? 0) > 0 || Number(counts.valid ?? 0) < 1) {
