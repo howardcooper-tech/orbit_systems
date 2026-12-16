@@ -1,0 +1,123 @@
+-- Orbit Phase 2 — secure shared intake batches (Central / Control / delegated Command / future Bay)
+-- This migration is additive. It does not alter canonical student, guardian, employee, or Auth records.
+
+BEGIN;
+
+CREATE SCHEMA IF NOT EXISTS private;
+
+CREATE TABLE IF NOT EXISTS private.orbit_intake_batches (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES public.districts(id) ON DELETE RESTRICT,
+  created_by uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
+  portal_source text NOT NULL CHECK (portal_source IN ('CENTRAL','CONTROL','COMMAND','BAY')),
+  dataset_type text NOT NULL CHECK (dataset_type IN ('STUDENTS','GUARDIANS','EMPLOYEES','DISPATCH_PERSONNEL')),
+  intake_mode text NOT NULL CHECK (intake_mode IN ('MANUAL_FILE','DATABASE_MIGRATION','RECURRING_SYNC')),
+  status text NOT NULL DEFAULT 'CREATED' CHECK (status IN (
+    'CREATED','QUARANTINED','PARSED','MAPPED','VALIDATED','AWAITING_REVIEW',
+    'APPROVED_FOR_SYNC','REJECTED','CANCELLED','FAILED'
+  )),
+  source_id uuid REFERENCES public.orbit_integration_sources(id) ON DELETE SET NULL,
+  scope_type text NOT NULL CHECK (scope_type IN ('TENANT','DISTRICT','SCHOOL','CONTRACTOR')),
+  scope_id uuid,
+  file_name text,
+  file_size_bytes bigint CHECK (file_size_bytes IS NULL OR file_size_bytes BETWEEN 1 AND 10485760),
+  file_sha256 text,
+  storage_path text,
+  mapping jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(mapping) = 'object'),
+  counts jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(counts) = 'object'),
+  error_summary jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(error_summary) = 'array'),
+  idempotency_key text,
+  sync_request_id uuid REFERENCES public.orbit_roster_sync_requests(id) ON DELETE SET NULL,
+  reviewed_by uuid REFERENCES auth.users(id) ON DELETE RESTRICT,
+  reviewed_at timestamptz,
+  committed_at timestamptz,
+  expires_at timestamptz NOT NULL DEFAULT (clock_timestamp() + interval '7 days'),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT orbit_intake_batches_file_metadata_check CHECK (
+    (storage_path IS NULL AND file_name IS NULL AND file_size_bytes IS NULL AND file_sha256 IS NULL)
+    OR
+    (storage_path IS NOT NULL AND file_name IS NOT NULL AND file_size_bytes IS NOT NULL AND file_sha256 IS NOT NULL)
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS orbit_intake_batches_idempotency_uq
+  ON private.orbit_intake_batches (tenant_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS orbit_intake_batches_tenant_created_idx
+  ON private.orbit_intake_batches (tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS orbit_intake_batches_status_idx
+  ON private.orbit_intake_batches (status, updated_at);
+
+CREATE TABLE IF NOT EXISTS private.orbit_intake_staged_rows (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES public.districts(id) ON DELETE RESTRICT,
+  batch_id uuid NOT NULL REFERENCES private.orbit_intake_batches(id) ON DELETE CASCADE,
+  row_number integer NOT NULL CHECK (row_number > 0),
+  source_record_key text,
+  raw_payload jsonb NOT NULL CHECK (jsonb_typeof(raw_payload) = 'object'),
+  normalized_payload jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(normalized_payload) = 'object'),
+  validation_issues jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(validation_issues) = 'array'),
+  row_status text NOT NULL DEFAULT 'PENDING' CHECK (row_status IN ('PENDING','VALID','INVALID','DUPLICATE','CONFLICT','APPROVED')),
+  change_action text NOT NULL DEFAULT 'UNASSESSED' CHECK (change_action IN ('UNASSESSED','CREATE','UPDATE','UNCHANGED','CONFLICT')),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT orbit_intake_staged_rows_batch_row_uq UNIQUE (batch_id, row_number),
+  CONSTRAINT orbit_intake_staged_rows_tenant_batch_fk FOREIGN KEY (batch_id, tenant_id)
+    REFERENCES private.orbit_intake_batches(id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS orbit_intake_staged_rows_source_key_uq
+  ON private.orbit_intake_staged_rows (tenant_id, batch_id, source_record_key)
+  WHERE source_record_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS orbit_intake_staged_rows_batch_status_idx
+  ON private.orbit_intake_staged_rows (tenant_id, batch_id, row_status);
+
+CREATE TABLE IF NOT EXISTS private.orbit_intake_audit_events (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES public.districts(id) ON DELETE RESTRICT,
+  batch_id uuid REFERENCES private.orbit_intake_batches(id) ON DELETE SET NULL,
+  actor_id uuid REFERENCES auth.users(id) ON DELETE RESTRICT,
+  event_type text NOT NULL,
+  event_data jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(event_data) = 'object'),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS orbit_intake_audit_tenant_created_idx
+  ON private.orbit_intake_audit_events (tenant_id, created_at DESC);
+
+ALTER TABLE private.orbit_intake_batches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.orbit_intake_batches FORCE ROW LEVEL SECURITY;
+ALTER TABLE private.orbit_intake_staged_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.orbit_intake_staged_rows FORCE ROW LEVEL SECURITY;
+ALTER TABLE private.orbit_intake_audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE private.orbit_intake_audit_events FORCE ROW LEVEL SECURITY;
+
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon, authenticated;
+GRANT USAGE ON SCHEMA private TO service_role;
+REVOKE ALL ON private.orbit_intake_batches FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON private.orbit_intake_staged_rows FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON private.orbit_intake_audit_events FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON private.orbit_intake_batches TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON private.orbit_intake_staged_rows TO service_role;
+GRANT SELECT, INSERT ON private.orbit_intake_audit_events TO service_role;
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'orbit-intake-quarantine',
+  'orbit-intake-quarantine',
+  false,
+  10485760,
+  ARRAY[
+    'text/csv',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/octet-stream'
+  ]
+)
+ON CONFLICT (id) DO UPDATE
+SET public = false,
+    file_size_limit = 10485760,
+    allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+-- No client storage policies are created. Only the server-side Edge Function service role
+-- can read/write quarantine objects. The Edge Function enforces actor/tenant scope itself.
+
+COMMIT;
