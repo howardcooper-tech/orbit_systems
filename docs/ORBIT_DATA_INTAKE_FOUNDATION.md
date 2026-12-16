@@ -14,7 +14,7 @@ The intake service imports and reconciles organizational source records. It does
 2. **Database migration / initial load** — a one-time, read-only extraction from an approved PostgreSQL source connection, with a Vault-backed source profile and a migration checkpoint. Source host allowlisting, schema/table/key selection, optional scope filter, and column mapping are explicit. Other database engines can be added behind the same adapter interface. A migration is a snapshot import, not an Auth migration.
 3. **Recurring sync** — scheduled incremental pulls using a read-only source account, stable source keys, a source watermark/change token where available, and an idempotent upsert. If a source cannot provide a reliable delta token, use bounded snapshot comparison. Never infer deletions from an incomplete snapshot.
 
-Supported file extensions at the interface: `.csv`, `.xlsx`, and a documented database-export package. A raw database file is not universally portable; database-specific backups must be restored/extracted by a trusted operator or source-specific connector. Never accept arbitrary executable SQL, shell scripts, macros, or database binaries for server-side execution.
+Supported file uploads today: `.csv` and `.xlsx` only. Database migration and recurring sync use the separate read-only PostgreSQL connector; raw database backups, SQLite/Access files, arbitrary SQL dumps, shell scripts, macros, and database binaries are not accepted as uploads. A future database-specific adapter must be separately implemented and reviewed.
 
 ## Lifecycle
 
