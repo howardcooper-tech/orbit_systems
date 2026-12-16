@@ -174,7 +174,7 @@ Deno.serve(async (req: Request) => {
   const url = new globalThis.URL(req.url);
   const parts = url.pathname.split("/").filter(Boolean);
   const action = parts.at(-1) ?? "";
-  const knownActions = new Set(["batches","sources","upload","parse","mapping","validate","approve","sync","schedule"]);
+  const knownActions = new Set(["batches","sources","upload","parse","mapping","validate","approve","commit","sync","schedule"]);
   const batchId = parts.at(-2) === "orbit-data-intake" ? "" : knownActions.has(action) ? (parts.at(-2) ?? "") : action;
   let body: Record<string, unknown> = {};
   if (req.method !== "GET" && !req.headers.get("content-type")?.includes("multipart/form-data")) {
