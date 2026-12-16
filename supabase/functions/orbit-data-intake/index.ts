@@ -151,7 +151,8 @@ function mapError(e: unknown) {
     POSTGRES_ONLY: [400, "The first database connector supports PostgreSQL sources."],
     SOURCE_HOST_NOT_ALLOWLISTED: [403, "This database host is not on Orbit's server-side allowlist."],
     SOURCE_ROLE_NOT_READ_ONLY: [403, "The source database account must be strictly read-only."],
-    SOURCE_COLUMN_NOT_FOUND: [400, "The source key or update column does not exist in the selected table."],
+    SOURCE_COLUMN_NOT_FOUND: [400, "The source key, update, or scope column does not exist in the selected table."],
+    SOURCE_SCOPE_FILTER_REQUIRED: [400, "A school or contractor source filter is required for this module scope."],
     SOURCE_TABLE_NOT_BASE_TABLE: [400, "Select a base table, not a view or materialized view."],
     SOURCE_KEY_NULL: [400, "The source key must be populated for source records."],
     SOURCE_ROW_LIMIT_EXCEEDED: [413, "The source query returned more than 5,000 rows. Narrow the source scope."],
@@ -221,6 +222,8 @@ Deno.serve(async (req: Request) => {
       const tableName = typeof body.tableName === "string" ? body.tableName.trim() : "";
       const keyColumn = typeof body.keyColumn === "string" ? body.keyColumn.trim() : "";
       const updatedAtColumn = typeof body.updatedAtColumn === "string" ? body.updatedAtColumn.trim() : null;
+      const scopeColumn = typeof body.scopeColumn === "string" ? body.scopeColumn.trim() : null;
+      const scopeValue = typeof body.scopeValue === "string" ? body.scopeValue.trim() : null;
       const datasetType = String(body.datasetType ?? "").toUpperCase() as Dataset;
       const mapping = body.mapping;
       if (!/^[A-Z0-9_-]{2,40}$/.test(sourceCode) || !displayName || displayName.length > 120 ||
@@ -228,22 +231,24 @@ Deno.serve(async (req: Request) => {
           !isObject(mapping) || Object.entries(mapping).some(([field, header]) => !allowedByDataset[datasetType]?.includes(field) || typeof header !== "string" || !header.trim())) {
         return fail(req, "INVALID_SOURCE_PROFILE", 400, "Provide a source code, display name, PostgreSQL connection, table, stable key, dataset, and field mapping.");
       }
+      const needsScopeFilter = actor.portal === "CONTROL" || actor.portal === "COMMAND" || actor.role === "Principal";
+      if (needsScopeFilter && (!scopeColumn || !scopeValue || scopeValue.length > 120)) return fail(req, "SOURCE_SCOPE_FILTER_REQUIRED", 400, "School- and contractor-scoped sources must provide a source scope column and exact scope value.");
       const allowedHosts = (Deno.env.get("ORBIT_INTAKE_DB_HOST_ALLOWLIST") ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
       if (!allowedHosts.length) return fail(req, "DATABASE_CONNECTOR_NOT_CONFIGURED", 503, "The server-side database host allowlist has not been configured.");
       let inspected;
       try {
-        inspected = await inspectPostgresSource(connectionString, allowedHosts, schemaName, tableName, keyColumn, updatedAtColumn);
+        inspected = await inspectPostgresSource(connectionString, allowedHosts, schemaName, tableName, keyColumn, updatedAtColumn, scopeColumn);
       } catch (error) {
         const mapped = mapError(error);
         return fail(req, mapped.code, mapped.status, mapped.message);
       }
       const providerType = actor.portal === "CENTRAL" || (actor.portal === "COMMAND" && actor.parentPortal === "CENTRAL") ? "SIS" : "IDENTITY";
-      const scopeType = actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : actor.role === "Principal" ? "SCHOOL" : "DISTRICT";
+      const scopeType = actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : actor.portal === "COMMAND" || actor.role === "Principal" ? "SCHOOL" : "DISTRICT";
       const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : scopeType === "SCHOOL" ? actor.schoolId : actor.tenantId;
       const configuration = {
         connector_type: "POSTGRESQL", connector_status: "VERIFIED", read_only_verified: true,
         verified_at: new Date().toISOString(), source_schema: schemaName, source_table: tableName,
-        source_key_column: keyColumn, source_updated_at_column: updatedAtColumn,
+        source_key_column: keyColumn, source_updated_at_column: updatedAtColumn, source_scope_column: scopeColumn, source_scope_value: scopeValue,
         dataset_type: datasetType, mapping, intake_owner_portal: actor.portal, parent_portal: actor.parentPortal,
         scope_type: scopeType, scope_id: scopeId, roster_sync_enabled: false, schedule_requested: false,
         source_database_label: inspected.database, source_host_label: inspected.host,
@@ -474,8 +479,10 @@ Deno.serve(async (req: Request) => {
         table: String(sourceConfig.source_table),
         keyColumn: String(sourceConfig.source_key_column),
         updatedAtColumn: typeof sourceConfig.source_updated_at_column === "string" ? sourceConfig.source_updated_at_column : null,
+        scopeColumn: typeof sourceConfig.source_scope_column === "string" ? sourceConfig.source_scope_column : null,
+        scopeValue: typeof sourceConfig.source_scope_value === "string" ? sourceConfig.source_scope_value : null,
       };
-      await inspectPostgresSource(secret, allowHosts, sourceSpec.schema, sourceSpec.table, sourceSpec.keyColumn, sourceSpec.updatedAtColumn);
+      await inspectPostgresSource(secret, allowHosts, sourceSpec.schema, sourceSpec.table, sourceSpec.keyColumn, sourceSpec.updatedAtColumn, sourceSpec.scopeColumn);
       const previousWatermark = typeof sourceConfig.last_sync_watermark === "string" ? sourceConfig.last_sync_watermark : null;
       const mode: "FULL" | "DELTA" = batch.intake_mode === "DATABASE_MIGRATION" || !previousWatermark ? "FULL" : "DELTA";
       if (batch.intake_mode === "RECURRING_SYNC" && !sourceSpec.updatedAtColumn) throw new Error("DELTA_WATERMARK_REQUIRED");
