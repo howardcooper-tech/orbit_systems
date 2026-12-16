@@ -102,6 +102,26 @@ paths:
       responses:
         '200': { description: Validation counts and safe field-level issues }
         '409': { description: Mapping or batch state is incomplete }
+  /batches/{batchId}/commit:
+    post:
+      operationId: commitStudentIntakeBatch
+      summary: Atomically promote a validated student roster into canonical SIS enrollment and student tables
+      parameters:
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+        - { in: query, name: portal, required: true, schema: { type: string, enum: [CENTRAL, COMMAND] } }
+        - { in: query, name: parentPortal, schema: { type: string, enum: [CENTRAL] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: { type: boolean, const: true }
+      responses:
+        '200': { description: Student batch committed atomically; no Auth users or guardian bindings created }
+        '409': { description: Batch, tenant, school, or existing-record conflict }
   /batches/{batchId}/approve:
     post:
       operationId: approveIntakeBatch
