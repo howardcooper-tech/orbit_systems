@@ -22,8 +22,8 @@ For Command, pass `parentPortal=CENTRAL` or `parentPortal=CONTROL` on every requ
 ## Required Edge Function secrets / environment
 
 - Supabase injects `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`.
-- `ORBIT_INTAKE_ALLOWED_ORIGINS`: comma-separated exact web origins permitted by CORS.
-- `ORBIT_INTAKE_DB_HOST_ALLOWLIST`: comma-separated exact PostgreSQL hostnames permitted for outbound source connections.
+- `ORBIT_INTAKE_ALLOWED_ORIGINS`: optional comma-separated exact web origins permitted by CORS. If omitted, the function uses wildcard CORS; bearer JWT verification and server-side module authorization remain mandatory.
+- `ORBIT_INTAKE_DB_HOST_ALLOWLIST`: required comma-separated exact PostgreSQL hostnames permitted for outbound source connections. Until configured, database source registration and sync fail closed.
 
 The PostgreSQL connector requires TLS and a source database role with no superuser, create-role, create-database, replication, bypass-RLS, database-create, schema-create, table INSERT, UPDATE, DELETE, or TRUNCATE privileges. The connector runs reads inside read-only transactions. Connection strings are stored through Supabase Vault; they are never returned or logged.
 
