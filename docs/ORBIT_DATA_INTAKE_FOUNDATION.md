@@ -10,8 +10,8 @@ The intake service imports and reconciles organizational source records. It does
 
 ## Intake modes
 
-1. **Manual file intake** — CSV, XLSX, and supported database export packages. Files are uploaded to a private quarantine location; parsers run server-side or in a bounded isolated worker. Browser parsing may be used for preview only and is never trusted for validation or commit.
-2. **Database migration / initial load** — a one-time, read-only extraction from an approved source database, with a saved source profile and a migration checkpoint. Source schema/table selection and column mapping are explicit. A migration is a snapshot import, not an Auth migration.
+1. **Manual file intake** — CSV and XLSX uploads. Files are uploaded to a private quarantine location and parsed server-side with bounded archive and cell limits. Browser parsing may be used for preview only and is never trusted for validation or commit. Raw SQLite/Access database files and arbitrary SQL dumps are not accepted as uploads.
+2. **Database migration / initial load** — a one-time, read-only extraction from an approved PostgreSQL source connection, with a Vault-backed source profile and a migration checkpoint. Source host allowlisting, schema/table/key selection, optional scope filter, and column mapping are explicit. Other database engines can be added behind the same adapter interface. A migration is a snapshot import, not an Auth migration.
 3. **Recurring sync** — scheduled incremental pulls using a read-only source account, stable source keys, a source watermark/change token where available, and an idempotent upsert. If a source cannot provide a reliable delta token, use bounded snapshot comparison. Never infer deletions from an incomplete snapshot.
 
 Supported file extensions at the interface: `.csv`, `.xlsx`, and a documented database-export package. A raw database file is not universally portable; database-specific backups must be restored/extracted by a trusted operator or source-specific connector. Never accept arbitrary executable SQL, shell scripts, macros, or database binaries for server-side execution.
