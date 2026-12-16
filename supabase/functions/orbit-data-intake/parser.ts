@@ -90,6 +90,7 @@ export function rowsToObjects(rows: string[][]) {
     if (values.length > MAX_COLUMNS) throw new Error("COLUMN_LIMIT_EXCEEDED");
     const raw: Record<string, string> = {};
     headers.forEach((h, index) => { raw[h] = (values[index] ?? "").trim(); });
+    if (Object.values(raw).some((v) => /^[=+@]/.test(v.trimStart()))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
     return { rowNumber: i + 2, raw };
   });
 }
