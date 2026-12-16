@@ -1,6 +1,6 @@
 # Orbit Data Intake Foundation
 
-Status: architecture and implementation contract; **not deployed**. This document is the shared backend contract for Central, Control, Command and future Bay intake experiences.
+Status: backend foundation implemented in GitHub PR #9 and deployed to Orbit Systems Staging. This document describes the shared backend contract for Central, Control, delegated Command, and the future Bay capability path. Staging deployment is not production approval; parser CI, authenticated end-to-end scope tests, scheduled-worker enablement, and guardian/employee canonical promotion remain gated.
 
 ## Product boundary
 
