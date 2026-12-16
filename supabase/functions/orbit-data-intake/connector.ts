@@ -53,6 +53,11 @@ export async function inspectPostgresSource(
           role.db_create || role.schema_create || role.table_insert || role.table_update || role.table_delete || role.table_truncate) {
         throw new Error("SOURCE_ROLE_NOT_READ_ONLY");
       }
+      const [tableInfo] = await tx.unsafe(
+        "select table_type from information_schema.tables where table_schema=$1 and table_name=$2",
+        [schemaName, tableName],
+      );
+      if (!tableInfo || tableInfo.table_type !== "BASE TABLE") throw new Error("SOURCE_TABLE_NOT_BASE_TABLE");
       const columns = await tx.unsafe(
         "select column_name from information_schema.columns where table_schema=$1 and table_name=$2",
         [schemaName, tableName],
