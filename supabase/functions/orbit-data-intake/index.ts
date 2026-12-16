@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import { MAX_ROWS, MAX_COLUMNS, MAX_CELL, parseCsv, parseWorkbook, rowsToObjects, requiredByDataset, allowedByDataset, normalizeRow } from "./parser.ts";
+import { MAX_COLUMNS, parseCsv, parseWorkbook, rowsToObjects, requiredByDataset, allowedByDataset, normalizeRow } from "./parser.ts";
 import { inspectPostgresSource, readPostgresRows } from "./connector.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
@@ -152,6 +152,7 @@ function mapError(e: unknown) {
     SOURCE_HOST_NOT_ALLOWLISTED: [403, "This database host is not on Orbit's server-side allowlist."],
     SOURCE_ROLE_NOT_READ_ONLY: [403, "The source database account must be strictly read-only."],
     SOURCE_COLUMN_NOT_FOUND: [400, "The source key or update column does not exist in the selected table."],
+    SOURCE_TABLE_NOT_BASE_TABLE: [400, "Select a base table, not a view or materialized view."],
     SOURCE_KEY_NULL: [400, "The source key must be populated for source records."],
     SOURCE_ROW_LIMIT_EXCEEDED: [413, "The source query returned more than 5,000 rows. Narrow the source scope."],
     DELTA_WATERMARK_REQUIRED: [409, "Recurring sync requires an updated-at column and a prior successful watermark."],
@@ -462,7 +463,8 @@ Deno.serve(async (req: Request) => {
       const sourceConfig = isObject(source.configuration) ? source.configuration : {};
       if (sourceConfig.connector_type !== "POSTGRESQL" || sourceConfig.connector_status !== "VERIFIED" ||
           sourceConfig.intake_owner_portal !== actor.portal || (actor.portal === "COMMAND" && sourceConfig.parent_portal !== actor.parentPortal) ||
-          ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && sourceConfig.scope_id !== actor.contractorId)) throw new Error("SOURCE_NOT_FOUND");
+          ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && sourceConfig.scope_id !== actor.contractorId) ||
+          (actor.portal === "CENTRAL" && actor.role === "Principal" && (sourceConfig.scope_type !== "SCHOOL" || sourceConfig.scope_id !== actor.schoolId))) throw new Error("SOURCE_NOT_FOUND");
       const allowHosts = (Deno.env.get("ORBIT_INTAKE_DB_HOST_ALLOWLIST") ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
       if (!allowHosts.length) return fail(req, "DATABASE_CONNECTOR_NOT_CONFIGURED", 503, "The server-side database host allowlist is not configured.");
       const { data: secret, error: secretError } = await db.rpc("orbit_intake_read_source_secret", { p_source_id: source.id });
