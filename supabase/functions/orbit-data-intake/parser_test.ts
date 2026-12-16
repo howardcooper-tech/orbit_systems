@@ -31,6 +31,10 @@ Deno.test("student and guardian datasets require stable external identifiers", (
   assertEquals(requiredByDataset.GUARDIANS, ["source_person_id", "email", "relationship", "source_student_id"]);
 });
 
+Deno.test("parser rejects formula injection in CSV cells", () => {
+  assertThrows(() => parseCsv("name\\n=HYPERLINK(1)"));
+});
+
 Deno.test("parser enforces cell length bounds", () => {
   assertThrows(() => parseCsv("name\n" + "x".repeat(2049)));
 });
