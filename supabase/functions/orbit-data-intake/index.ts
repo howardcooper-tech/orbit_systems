@@ -13,7 +13,7 @@ const BUCKET = "orbit-intake-quarantine";
 
 type Portal = "CENTRAL" | "CONTROL" | "COMMAND" | "BAY";
 type Dataset = "STUDENTS" | "GUARDIANS" | "EMPLOYEES" | "DISPATCH_PERSONNEL";
-type Actor = { id: string; tenantId: string; role: string; contractorId: string | null; schoolId: string | null; portal: Portal };
+type Actor = { id: string; tenantId: string; role: string; contractorId: string | null; schoolId: string | null; portal: Portal; parentPortal: "CENTRAL" | "CONTROL" | null };
 
 const originAllowlist = (Deno.env.get("ORBIT_INTAKE_ALLOWED_ORIGINS") ?? "")
   .split(",").map((x) => x.trim()).filter(Boolean);
@@ -50,7 +50,7 @@ function safeFileName(name: string) {
 function isObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
-async function authorize(req: Request, portalInput: unknown): Promise<{ actor?: Actor; error?: { code: string; status: number; message: string } }> {
+async function authorize(req: Request, portalInput: unknown, parentPortalInput: unknown): Promise<{ actor?: Actor; error?: { code: string; status: number; message: string } }> {
   const token = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
   if (!token) return { error: { code: "AUTH_REQUIRED", status: 401, message: "Sign in to use Orbit intake." } };
   const user = userClient(token);
@@ -74,8 +74,19 @@ async function authorize(req: Request, portalInput: unknown): Promise<{ actor?: 
   if (portal === "CENTRAL" && !["Central", "Superintendent", "Principal"].includes(r)) {
     return { error: { code: "CENTRAL_INTAKE_AUTHORITY_REQUIRED", status: 403, message: "Central intake requires an authorized district or school administrator." } };
   }
-  if (portal === "COMMAND" && !["Command", "Superintendent"].includes(r)) {
-    return { error: { code: "COMMAND_INTAKE_AUTHORITY_REQUIRED", status: 403, message: "Command intake requires delegated Command authority." } };
+  let parentPortal: "CENTRAL" | "CONTROL" | null = null;
+  if (portal === "COMMAND") {
+    parentPortal = String(parentPortalInput ?? "CENTRAL").toUpperCase() as "CENTRAL" | "CONTROL";
+    if (!["CENTRAL", "CONTROL"].includes(parentPortal) || !["Command", "Superintendent"].includes(r)) {
+      return { error: { code: "COMMAND_INTAKE_AUTHORITY_REQUIRED", status: 403, message: "Command intake requires delegated authority from Central or Control." } };
+    }
+    if (parentPortal === "CONTROL") {
+      if (!staff.contractor_id) return { error: { code: "COMMAND_CONTRACTOR_SCOPE_REQUIRED", status: 403, message: "Command must inherit an assigned contractor scope." } };
+      const { data: allowed, error } = await user.rpc("orbit_has_operator_permission", {
+        p_permission_code: "ROSTER_SYNC_FORCE", p_scope_type: "CONTRACTOR", p_scope_id: staff.contractor_id,
+      });
+      if (error || allowed !== true) return { error: { code: "COMMAND_PARENT_PERMISSION_REQUIRED", status: 403, message: "The parent Control contractor must delegate roster intake permission." } };
+    }
   }
   if (portal === "CONTROL") {
     if (r !== "Control" || !staff.contractor_id) {
@@ -91,7 +102,7 @@ async function authorize(req: Request, portalInput: unknown): Promise<{ actor?: 
   if (portal === "BAY" && Deno.env.get("ORBIT_BAY_INTAKE_ENABLED") !== "true") {
     return { error: { code: "BAY_INTAKE_NOT_ENABLED", status: 403, message: "Bay intake is reserved for a future capability grant." } };
   }
-  return { actor: { id: authData.user.id, tenantId: tenant, role: r, contractorId: staff.contractor_id, schoolId: staff.school_id, portal } };
+  return { actor: { id: authData.user.id, tenantId: tenant, role: r, contractorId: staff.contractor_id, schoolId: staff.school_id, portal, parentPortal: portal === "COMMAND" ? parentPortal : null } };
 }
 function parseCsv(input: string): string[][] {
   const rows: string[][] = [];
@@ -166,8 +177,11 @@ async function audit(db: SupabaseClient, actor: Actor, batchId: string, eventTyp
   if (error) console.error("intake audit write failed", { code: error.code, eventType });
 }
 async function getBatch(db: SupabaseClient, actor: Actor, batchId: string) {
-  let query = db.from("orbit_intake_batches").select("*").eq("id", batchId).eq("tenant_id", actor.tenantId).eq("portal_source", actor.portal);
-  if (actor.portal === "CONTROL") query = query.eq("scope_type", "CONTRACTOR").eq("scope_id", actor.contractorId);
+  let query = db.from("orbit_intake_batches").select("*").eq("id", batchId).eq("tenant_id", actor.tenantId);
+  if (actor.portal === "CENTRAL") query = query.or("portal_source.eq.CENTRAL,and(portal_source.eq.COMMAND,parent_portal.eq.CENTRAL)");
+  else if (actor.portal === "CONTROL") query = query.or("portal_source.eq.CONTROL,and(portal_source.eq.COMMAND,parent_portal.eq.CONTROL)").eq("scope_type", "CONTRACTOR").eq("scope_id", actor.contractorId);
+  else query = query.eq("portal_source", actor.portal);
+  if (actor.portal === "COMMAND") query = query.eq("parent_portal", actor.parentPortal);
   const { data, error } = await query.maybeSingle();
   if (error) throw new Error("BATCH_LOOKUP_FAILED");
   if (!data) throw new Error("BATCH_NOT_FOUND");
@@ -211,15 +225,18 @@ Deno.serve(async (req: Request) => {
     catch { return fail(req, "INVALID_REQUEST", 400, "The request body could not be read."); }
   }
 
-  const auth = await authorize(req, body.portalSource ?? url.searchParams.get("portal"));
+  const auth = await authorize(req, body.portalSource ?? url.searchParams.get("portal"), body.parentPortal ?? url.searchParams.get("parentPortal"));
   if (auth.error) return fail(req, auth.error.code, auth.error.status, auth.error.message);
   const actor = auth.actor!;
   const db = serviceClient();
 
   try {
     if (req.method === "GET" && action === "batches") {
-      let query = db.from("orbit_intake_batches").select("id,portal_source,dataset_type,intake_mode,status,counts,created_at,updated_at,sync_request_id").eq("tenant_id", actor.tenantId).eq("portal_source", actor.portal).order("created_at", { ascending: false }).limit(100);
-      if (actor.portal === "CONTROL") query = query.eq("scope_type", "CONTRACTOR").eq("scope_id", actor.contractorId);
+      let query = db.from("orbit_intake_batches").select("id,portal_source,parent_portal,dataset_type,intake_mode,status,counts,created_at,updated_at,sync_request_id").eq("tenant_id", actor.tenantId).order("created_at", { ascending: false }).limit(100);
+      if (actor.portal === "CENTRAL") query = query.or("portal_source.eq.CENTRAL,and(portal_source.eq.COMMAND,parent_portal.eq.CENTRAL)");
+      else if (actor.portal === "CONTROL") query = query.or("portal_source.eq.CONTROL,and(portal_source.eq.COMMAND,parent_portal.eq.CONTROL)").eq("scope_type", "CONTRACTOR").eq("scope_id", actor.contractorId);
+      else query = query.eq("portal_source", actor.portal);
+      if (actor.portal === "COMMAND") query = query.eq("parent_portal", actor.parentPortal);
       const { data, error } = await query;
       if (error) return fail(req, "BATCH_LIST_FAILED", 500, "The intake history could not be loaded.");
       return reply(req, { ok: true, batches: data ?? [] });
@@ -233,7 +250,7 @@ Deno.serve(async (req: Request) => {
       const { data, error } = await db.from("orbit_integration_sources").insert({
         tenant_id: actor.tenantId, source_code: sourceCode, display_name: displayName,
         provider_type: providerType, connection_mode: "MANUAL", status: "ACTIVE",
-        configuration: { connector_status: "NOT_CONFIGURED", roster_sync_enabled: false, schedule_requested: false },
+        configuration: { connector_status: "NOT_CONFIGURED", roster_sync_enabled: false, schedule_requested: false, intake_owner_portal: actor.portal, parent_portal: actor.parentPortal, scope_type: actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : "DISTRICT", scope_id: actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? actor.contractorId : actor.tenantId },
       }).select("id,source_code,display_name,provider_type,connection_mode,status,configuration").single();
       if (error) return fail(req, "SOURCE_PROFILE_CREATE_FAILED", 409, "The source profile could not be created. Check for an existing source code.");
       const { error: auditError } = await db.from("orbit_overlay_audit_events").insert({
@@ -267,11 +284,11 @@ Deno.serve(async (req: Request) => {
       const mode = String(body.mode ?? "MANUAL_FILE").toUpperCase();
       const allowedDatasets: Dataset[] = ["STUDENTS", "GUARDIANS", "EMPLOYEES", "DISPATCH_PERSONNEL"];
       if (!allowedDatasets.includes(dataset) || !["MANUAL_FILE", "DATABASE_MIGRATION", "RECURRING_SYNC"].includes(mode)) return fail(req, "INVALID_BATCH_REQUEST", 400, "Choose a supported dataset and intake mode.");
-      const scopeType = actor.portal === "CONTROL" ? "CONTRACTOR" : actor.portal === "CENTRAL" ? "DISTRICT" : actor.portal === "COMMAND" ? "SCHOOL" : "TENANT";
-      const scopeId = actor.portal === "CONTROL" ? actor.contractorId : actor.portal === "COMMAND" ? actor.schoolId : actor.tenantId;
+      const scopeType = actor.portal === "CONTROL" || (actor.portal === "COMMAND" && actor.parentPortal === "CONTROL") ? "CONTRACTOR" : actor.portal === "COMMAND" ? (actor.schoolId ? "SCHOOL" : "DISTRICT") : actor.portal === "CENTRAL" ? "DISTRICT" : "TENANT";
+      const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : scopeType === "SCHOOL" ? actor.schoolId : actor.tenantId;
       if (actor.portal === "CONTROL" && !scopeId) return fail(req, "CONTROL_CONTRACTOR_SCOPE_REQUIRED", 403, "The staff member has no contractor assignment.");
       const { data, error } = await db.from("orbit_intake_batches").insert({
-        tenant_id: actor.tenantId, created_by: actor.id, portal_source: actor.portal,
+        tenant_id: actor.tenantId, created_by: actor.id, portal_source: actor.portal, parent_portal: actor.parentPortal,
         dataset_type: dataset, intake_mode: mode, status: "CREATED",
         scope_type: scopeType, scope_id: scopeId, idempotency_key: typeof body.idempotencyKey === "string" ? body.idempotencyKey.slice(0,128) : null,
         source_id: typeof body.sourceId === "string" ? body.sourceId : null,
