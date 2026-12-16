@@ -10,7 +10,8 @@ All requests require a valid Supabase user JWT. The function independently verif
 - `POST /batches/{id}/parse?portal=...`
 - `PUT /batches/{id}/mapping?portal=...` — field-to-header map
 - `POST /batches/{id}/validate?portal=...`
-- `POST /batches/{id}/approve?portal=...` — queues the reviewed batch in the existing roster sync request table
+- `POST /batches/{id}/commit?portal=...` — atomically commits a validated Central/Command student roster into canonical SIS enrollment and student records.
+- `POST /batches/{id}/approve?portal=...` — queues reviewed guardian/employee batches in the existing roster sync request table
 - `GET /batches/{id}?portal=...`
 - `GET /sources?portal=...`
 - `POST /sources` — create and test an allowlisted read-only PostgreSQL source
@@ -35,7 +36,7 @@ The PostgreSQL connector requires TLS and a source database role with no superus
 
 ## Deliberate safety boundary
 
-This service imports source rows into a private-to-client staging surface and creates an auditable approval / roster-sync request. It does **not** create Supabase Auth users, invite users, create guardian/student account bindings, or directly mutate canonical `students`, `student_sis_enrollment`, or `staff_profiles` rows. Those final writes require a separately reviewed canonical reconciliation contract. Grade and homeroom are preserved in normalized staging but have no confirmed canonical destination in the inspected staging schema.
+This service imports source rows into a private-to-client staging surface. Validated student batches can be atomically committed into canonical `student_sis_enrollment` and `students` rows through a narrowly granted service-role function. Guardian and employee batches are approved into the existing roster-sync queue pending their identity/linking contract. The service does **not** create Supabase Auth users, invite users, or create guardian/student account bindings; it does not create staff_profiles without an authenticated employee identity. Those final writes require a separately reviewed canonical reconciliation contract. Grade and homeroom are preserved in normalized staging but have no confirmed canonical destination in the inspected staging schema.
 
 The first implementation supports CSV/XLSX file intake and PostgreSQL read-only source connections. Arbitrary SQL dumps and raw SQLite/Access/database binaries are not executed or restored. Additional source engines can implement the same adapter contract later.
 
