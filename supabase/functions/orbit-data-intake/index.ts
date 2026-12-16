@@ -217,7 +217,7 @@ Deno.serve(async (req: Request) => {
   const url = new globalThis.URL(req.url);
   const parts = url.pathname.split("/").filter(Boolean);
   const action = parts.at(-1) ?? "";
-  const knownActions = new Set(["batches","upload","parse","mapping","validate","approve","sync"]);
+  const knownActions = new Set(["batches","sources","upload","parse","mapping","validate","approve","sync","schedule"]);
   const batchId = parts.at(-2) === "orbit-data-intake" ? "" : knownActions.has(action) ? (parts.at(-2) ?? "") : action;
   let body: Record<string, unknown> = {};
   if (req.method !== "GET" && !req.headers.get("content-type")?.includes("multipart/form-data")) {
@@ -240,6 +240,19 @@ Deno.serve(async (req: Request) => {
       const { data, error } = await query;
       if (error) return fail(req, "BATCH_LIST_FAILED", 500, "The intake history could not be loaded.");
       return reply(req, { ok: true, batches: data ?? [] });
+    }
+
+    if (req.method === "GET" && action === "sources") {
+      let query = db.from("orbit_integration_sources").select("id,source_code,display_name,provider_type,connection_mode,status,configuration,created_at").eq("tenant_id", actor.tenantId).order("created_at", { ascending: false }).limit(100);
+      const { data, error } = await query;
+      if (error) return fail(req, "SOURCE_LIST_FAILED", 500, "The source profile list could not be loaded.");
+      const visible = (data ?? []).filter((source) => {
+        const cfg = isObject(source.configuration) ? source.configuration : {};
+        if (cfg.intake_owner_portal !== actor.portal && !(actor.portal === "CENTRAL" && cfg.intake_owner_portal === "COMMAND" && cfg.parent_portal === "CENTRAL") &&
+            !(actor.portal === "CONTROL" && cfg.intake_owner_portal === "COMMAND" && cfg.parent_portal === "CONTROL")) return false;
+        return actor.portal !== "CONTROL" || cfg.scope_id === actor.contractorId;
+      });
+      return reply(req, { ok: true, sources: visible });
     }
 
     if (req.method === "POST" && action === "sources") {
@@ -286,12 +299,21 @@ Deno.serve(async (req: Request) => {
       if (!allowedDatasets.includes(dataset) || !["MANUAL_FILE", "DATABASE_MIGRATION", "RECURRING_SYNC"].includes(mode)) return fail(req, "INVALID_BATCH_REQUEST", 400, "Choose a supported dataset and intake mode.");
       const scopeType = actor.portal === "CONTROL" || (actor.portal === "COMMAND" && actor.parentPortal === "CONTROL") ? "CONTRACTOR" : actor.portal === "COMMAND" ? (actor.schoolId ? "SCHOOL" : "DISTRICT") : actor.portal === "CENTRAL" ? "DISTRICT" : "TENANT";
       const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : scopeType === "SCHOOL" ? actor.schoolId : actor.tenantId;
-      if (actor.portal === "CONTROL" && !scopeId) return fail(req, "CONTROL_CONTRACTOR_SCOPE_REQUIRED", 403, "The staff member has no contractor assignment.");
+      if ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && !scopeId) return fail(req, "CONTROL_CONTRACTOR_SCOPE_REQUIRED", 403, "The staff member has no contractor assignment.");
+      const sourceId = typeof body.sourceId === "string" ? body.sourceId : null;
+      if (mode !== "MANUAL_FILE" && !sourceId) return fail(req, "SOURCE_REQUIRED", 400, "Database migration and recurring sync require a configured source profile.");
+      if (sourceId) {
+        const { data: source, error: sourceError } = await db.from("orbit_integration_sources").select("id,configuration").eq("id", sourceId).eq("tenant_id", actor.tenantId).maybeSingle();
+        const cfg = source && isObject(source.configuration) ? source.configuration : {};
+        if (sourceError || !source || cfg.intake_owner_portal !== actor.portal ||
+            (actor.portal === "COMMAND" && cfg.parent_portal !== actor.parentPortal) ||
+            ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && cfg.scope_id !== actor.contractorId)) return fail(req, "SOURCE_NOT_FOUND", 404, "The source profile is not available in this module and tenant scope.");
+      }
       const { data, error } = await db.from("orbit_intake_batches").insert({
         tenant_id: actor.tenantId, created_by: actor.id, portal_source: actor.portal, parent_portal: actor.parentPortal,
         dataset_type: dataset, intake_mode: mode, status: "CREATED",
         scope_type: scopeType, scope_id: scopeId, idempotency_key: typeof body.idempotencyKey === "string" ? body.idempotencyKey.slice(0,128) : null,
-        source_id: typeof body.sourceId === "string" ? body.sourceId : null,
+        source_id: sourceId,
       }).select("id,status,dataset_type,intake_mode,portal_source,created_at").single();
       if (error) return fail(req, "BATCH_CREATE_FAILED", 400, "Orbit could not create the intake batch. Check the source and request details.");
       await audit(db, actor, data.id, "INTAKE_BATCH_CREATED", { dataset_type: dataset, intake_mode: mode, portal_source: actor.portal });
@@ -407,7 +429,7 @@ Deno.serve(async (req: Request) => {
       if (requestError) return fail(req, "SYNC_QUEUE_FAILED", 500, "The approved batch could not be placed in the roster sync queue.");
       const { error } = await db.from("orbit_intake_batches").update({
         status: "APPROVED_FOR_SYNC", sync_request_id: request.id, reviewed_by: actor.id,
-        reviewed_at: new Date().toISOString(), committed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+        reviewed_at: new Date().toISOString(), updated_at: new Date().toISOString(),
       }).eq("id", batchId).eq("tenant_id", actor.tenantId);
       if (error) return fail(req, "BATCH_APPROVAL_FAILED", 500, "The batch approval could not be recorded.");
       await audit(db, actor, batchId, "INTAKE_BATCH_APPROVED_FOR_SYNC", { sync_request_id: request.id, staged_row_count: counts.valid });
@@ -418,8 +440,11 @@ Deno.serve(async (req: Request) => {
       const batch = await getBatch(db, actor, batchId);
       if (batch.intake_mode === "MANUAL_FILE") return fail(req, "NOT_A_DATABASE_SOURCE", 400, "This batch was created from a file, not a database source.");
       if (!batch.source_id) return fail(req, "SOURCE_REQUIRED", 400, "Select a configured database source profile.");
-      const { data: source, error: sourceError } = await db.from("orbit_integration_sources").select("id,connection_mode,status").eq("id", batch.source_id).eq("tenant_id", actor.tenantId).maybeSingle();
+      const { data: source, error: sourceError } = await db.from("orbit_integration_sources").select("id,connection_mode,status,configuration").eq("id", batch.source_id).eq("tenant_id", actor.tenantId).maybeSingle();
       if (sourceError || !source) throw new Error("SOURCE_NOT_FOUND");
+      const sourceConfig = isObject(source.configuration) ? source.configuration : {};
+      if (sourceConfig.intake_owner_portal !== actor.portal || (actor.portal === "COMMAND" && sourceConfig.parent_portal !== actor.parentPortal) ||
+          ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && sourceConfig.scope_id !== actor.contractorId)) throw new Error("SOURCE_NOT_FOUND");
       const mode = batch.intake_mode === "DATABASE_MIGRATION" ? "FULL" : "DELTA";
       const { data: request, error } = await userClient(req.headers.get("authorization")!.replace(/^Bearer\s+/i, "")).rpc("orbit_request_roster_sync", {
         p_portal_source: actor.portal, p_source_id: source.id, p_mode: mode, p_scope_type: batch.scope_type, p_scope_id: batch.scope_id,
