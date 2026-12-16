@@ -75,6 +75,7 @@ export async function inspectPostgresSource(
         table: tableName,
         keyColumn,
         updatedAtColumn: updatedAtColumn ?? null,
+        scopeColumn: scopeColumn ?? null,
         columns: [...names],
       };
     });
