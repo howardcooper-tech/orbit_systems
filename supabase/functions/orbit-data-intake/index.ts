@@ -88,11 +88,8 @@ async function authorize(req: Request, portalInput: unknown): Promise<{ actor?: 
     });
     if (error || allowed !== true) return { error: { code: "CONTROL_INTAKE_PERMISSION_REQUIRED", status: 403, message: "The contractor roster-sync permission is required." } };
   }
-  if (portal === "BAY") {
-    const { data: allowed, error } = await user.rpc("orbit_has_capability", { p_capability: "BAY", p_tenant_id: tenant });
-    if (error || allowed !== true || !["Control", "Central", "Superintendent"].includes(r)) {
-      return { error: { code: "BAY_INTAKE_NOT_ENABLED", status: 403, message: "Bay intake is reserved for a future capability grant." } };
-    }
+  if (portal === "BAY" && Deno.env.get("ORBIT_BAY_INTAKE_ENABLED") !== "true") {
+    return { error: { code: "BAY_INTAKE_NOT_ENABLED", status: 403, message: "Bay intake is reserved for a future capability grant." } };
   }
   return { actor: { id: authData.user.id, tenantId: tenant, role: r, contractorId: staff.contractor_id, schoolId: staff.school_id, portal } };
 }
@@ -169,7 +166,9 @@ async function audit(db: SupabaseClient, actor: Actor, batchId: string, eventTyp
   if (error) console.error("intake audit write failed", { code: error.code, eventType });
 }
 async function getBatch(db: SupabaseClient, actor: Actor, batchId: string) {
-  const { data, error } = await db.from("orbit_intake_batches").select("*").eq("id", batchId).eq("tenant_id", actor.tenantId).maybeSingle();
+  let query = db.from("orbit_intake_batches").select("*").eq("id", batchId).eq("tenant_id", actor.tenantId).eq("portal_source", actor.portal);
+  if (actor.portal === "CONTROL") query = query.eq("scope_type", "CONTRACTOR").eq("scope_id", actor.contractorId);
+  const { data, error } = await query.maybeSingle();
   if (error) throw new Error("BATCH_LOOKUP_FAILED");
   if (!data) throw new Error("BATCH_NOT_FOUND");
   return data;
@@ -218,6 +217,51 @@ Deno.serve(async (req: Request) => {
   const db = serviceClient();
 
   try {
+    if (req.method === "GET" && action === "batches") {
+      let query = db.from("orbit_intake_batches").select("id,portal_source,dataset_type,intake_mode,status,counts,created_at,updated_at,sync_request_id").eq("tenant_id", actor.tenantId).eq("portal_source", actor.portal).order("created_at", { ascending: false }).limit(100);
+      if (actor.portal === "CONTROL") query = query.eq("scope_type", "CONTRACTOR").eq("scope_id", actor.contractorId);
+      const { data, error } = await query;
+      if (error) return fail(req, "BATCH_LIST_FAILED", 500, "The intake history could not be loaded.");
+      return reply(req, { ok: true, batches: data ?? [] });
+    }
+
+    if (req.method === "POST" && action === "sources") {
+      const sourceCode = typeof body.sourceCode === "string" ? body.sourceCode.trim().toUpperCase() : "";
+      const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
+      const providerType = actor.portal === "CENTRAL" || actor.portal === "COMMAND" ? "SIS" : "IDENTITY";
+      if (!/^[A-Z0-9_-]{2,40}$/.test(sourceCode) || !displayName || displayName.length > 120) return fail(req, "INVALID_SOURCE_PROFILE", 400, "Provide a source code and display name.");
+      const { data, error } = await db.from("orbit_integration_sources").insert({
+        tenant_id: actor.tenantId, source_code: sourceCode, display_name: displayName,
+        provider_type: providerType, connection_mode: "MANUAL", status: "ACTIVE",
+        configuration: { connector_status: "NOT_CONFIGURED", roster_sync_enabled: false, schedule_requested: false },
+      }).select("id,source_code,display_name,provider_type,connection_mode,status,configuration").single();
+      if (error) return fail(req, "SOURCE_PROFILE_CREATE_FAILED", 409, "The source profile could not be created. Check for an existing source code.");
+      const { error: auditError } = await db.from("orbit_overlay_audit_events").insert({
+        tenant_id: actor.tenantId, event_type: "INTAKE_SOURCE_PROFILE_CREATED", actor_id: actor.id, source_id: data.id,
+        data_domain: "IDENTITY_ACCESS", event_data: { portal_source: actor.portal, provider_type: providerType, connector_status: "NOT_CONFIGURED" },
+      });
+      if (auditError) console.error("source audit write failed", { code: auditError.code });
+      return reply(req, { ok: true, source: data, connectorStatus: "NOT_CONFIGURED" }, 201);
+    }
+
+    if (req.method === "PUT" && action === "schedule" && batchId) {
+      const sourceId = batchId;
+      const cadence = String(body.cadence ?? "").toLowerCase();
+      if (!["hourly", "daily", "weekly"].includes(cadence)) return fail(req, "INVALID_SYNC_CADENCE", 400, "Choose hourly, daily, or weekly.");
+      let sourceQuery = db.from("orbit_integration_sources").select("id,configuration").eq("id", sourceId).eq("tenant_id", actor.tenantId);
+      const { data: source, error: sourceError } = await sourceQuery.maybeSingle();
+      if (sourceError || !source) throw new Error("SOURCE_NOT_FOUND");
+      const configuration = isObject(source.configuration) ? source.configuration : {};
+      const nextConfig = { ...configuration, schedule_requested: body.enabled === true, schedule_cadence: cadence, roster_sync_enabled: false, connector_status: "NOT_CONFIGURED" };
+      const { error } = await db.from("orbit_integration_sources").update({ configuration: nextConfig, updated_at: new Date().toISOString() }).eq("id", sourceId).eq("tenant_id", actor.tenantId);
+      if (error) return fail(req, "SCHEDULE_SAVE_FAILED", 500, "The requested sync schedule could not be saved.");
+      await db.from("orbit_overlay_audit_events").insert({
+        tenant_id: actor.tenantId, event_type: "INTAKE_SYNC_SCHEDULE_REQUESTED", actor_id: actor.id, source_id: sourceId,
+        data_domain: "IDENTITY_ACCESS", event_data: { cadence, requested_enabled: body.enabled === true, effective_enabled: false, reason: "CONNECTOR_NOT_CONFIGURED" },
+      });
+      return reply(req, { ok: true, sourceId, requested: body.enabled === true, enabled: false, cadence, connectorStatus: "NOT_CONFIGURED", message: "Schedule preference saved. Automatic runs remain disabled until a secure read-only connector is configured and verified." });
+    }
+
     if (req.method === "POST" && action === "batches") {
       const dataset = String(body.datasetType ?? "").toUpperCase() as Dataset;
       const mode = String(body.mode ?? "MANUAL_FILE").toUpperCase();
