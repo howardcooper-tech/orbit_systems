@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import { MAX_ROWS, MAX_COLUMNS, MAX_CELL, parseCsv, parseWorkbook, rowsToObjects, requiredByDataset, normalizeRow } from "./parser.ts";
+import { MAX_ROWS, MAX_COLUMNS, MAX_CELL, parseCsv, parseWorkbook, rowsToObjects, requiredByDataset, allowedByDataset, normalizeRow } from "./parser.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
@@ -96,7 +96,7 @@ async function authorize(req: Request, portalInput: unknown, parentPortalInput: 
     });
     if (error || allowed !== true) return { error: { code: "CONTROL_INTAKE_PERMISSION_REQUIRED", status: 403, message: "The contractor roster-sync permission is required." } };
   }
-  if (portal === "BAY" && Deno.env.get("ORBIT_BAY_INTAKE_ENABLED") !== "true") {
+  if (portal === "BAY") {
     return { error: { code: "BAY_INTAKE_NOT_ENABLED", status: 403, message: "Bay intake is reserved for a future capability grant." } };
   }
   return { actor: { id: authData.user.id, tenantId: tenant, role: r, contractorId: staff.contractor_id, schoolId: staff.school_id, portal, parentPortal: portal === "COMMAND" ? parentPortal : null } };
@@ -129,6 +129,11 @@ function mapError(e: unknown) {
     INVALID_HEADERS: [400, "The first row must contain unique, non-empty column names."],
     MALFORMED_CSV: [400, "The CSV contains an unterminated quoted field."],
     FORMULA_OR_LINK_NOT_ALLOWED: [400, "Workbook formulas and external links are not accepted."],
+    FORMULA_TEXT_NOT_ALLOWED: [400, "Formula-like cell values are not accepted."],
+    INVALID_XLSX_ARCHIVE: [400, "The XLSX archive is malformed or invalid."],
+    XLSX_ARCHIVE_LIMIT_EXCEEDED: [413, "The XLSX archive exceeds safe expansion limits."],
+    XLSX_ARCHIVE_RATIO_EXCEEDED: [413, "The XLSX archive compression ratio exceeds safe limits."],
+    UNSAFE_XLSX_ENTRY: [400, "The XLSX archive contains an unsafe or unsupported entry."],
     EMPTY_WORKBOOK: [400, "The workbook contains no readable worksheet."],
     EMPTY_FILE: [400, "The uploaded file contains no header row."],
     BATCH_STATE_INVALID: [409, "The batch is not in a state that allows this operation."],
@@ -213,6 +218,9 @@ Deno.serve(async (req: Request) => {
       const { data: source, error: sourceError } = await sourceQuery.maybeSingle();
       if (sourceError || !source) throw new Error("SOURCE_NOT_FOUND");
       const configuration = isObject(source.configuration) ? source.configuration : {};
+      if (configuration.intake_owner_portal !== actor.portal ||
+          (actor.portal === "COMMAND" && configuration.parent_portal !== actor.parentPortal) ||
+          ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && configuration.scope_id !== actor.contractorId)) throw new Error("SOURCE_NOT_FOUND");
       const nextConfig = { ...configuration, schedule_requested: body.enabled === true, schedule_cadence: cadence, roster_sync_enabled: false, connector_status: "NOT_CONFIGURED" };
       const { error } = await db.from("orbit_integration_sources").update({ configuration: nextConfig, updated_at: new Date().toISOString() }).eq("id", sourceId).eq("tenant_id", actor.tenantId);
       if (error) return fail(req, "SCHEDULE_SAVE_FAILED", 500, "The requested sync schedule could not be saved.");
@@ -226,6 +234,8 @@ Deno.serve(async (req: Request) => {
     if (req.method === "POST" && action === "batches") {
       const dataset = String(body.datasetType ?? "").toUpperCase() as Dataset;
       const mode = String(body.mode ?? "MANUAL_FILE").toUpperCase();
+      const idempotencyKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
+      if (idempotencyKey && (idempotencyKey.length < 16 || idempotencyKey.length > 128)) return fail(req, "INVALID_IDEMPOTENCY_KEY", 400, "The idempotency key must be 16–128 characters.");
       const allowedDatasets: Dataset[] = ["STUDENTS", "GUARDIANS", "EMPLOYEES", "DISPATCH_PERSONNEL"];
       if (!allowedDatasets.includes(dataset) || !["MANUAL_FILE", "DATABASE_MIGRATION", "RECURRING_SYNC"].includes(mode)) return fail(req, "INVALID_BATCH_REQUEST", 400, "Choose a supported dataset and intake mode.");
       const scopeType = actor.portal === "CONTROL" || (actor.portal === "COMMAND" && actor.parentPortal === "CONTROL") ? "CONTRACTOR" : actor.portal === "COMMAND" ? (actor.schoolId ? "SCHOOL" : "DISTRICT") : actor.portal === "CENTRAL" ? "DISTRICT" : "TENANT";
@@ -243,7 +253,7 @@ Deno.serve(async (req: Request) => {
       const { data, error } = await db.from("orbit_intake_batches").insert({
         tenant_id: actor.tenantId, created_by: actor.id, portal_source: actor.portal, parent_portal: actor.parentPortal,
         dataset_type: dataset, intake_mode: mode, status: "CREATED",
-        scope_type: scopeType, scope_id: scopeId, idempotency_key: typeof body.idempotencyKey === "string" ? body.idempotencyKey.slice(0,128) : null,
+        scope_type: scopeType, scope_id: scopeId, idempotency_key: idempotencyKey || null,
         source_id: sourceId,
       }).select("id,status,dataset_type,intake_mode,portal_source,created_at").single();
       if (error) return fail(req, "BATCH_CREATE_FAILED", 400, "Orbit could not create the intake batch. Check the source and request details.");
@@ -303,7 +313,10 @@ Deno.serve(async (req: Request) => {
       const batch = await getBatch(db, actor, batchId);
       if (!["PARSED", "MAPPED"].includes(batch.status)) throw new Error("BATCH_STATE_INVALID");
       const mapping = body.mapping;
-      if (!isObject(mapping) || Object.keys(mapping).length > MAX_COLUMNS) return fail(req, "INVALID_MAPPING", 400, "Provide a valid field-to-column mapping.");
+      if (!isObject(mapping) || Object.keys(mapping).length > MAX_COLUMNS ||
+          Object.entries(mapping).some(([field, header]) => !allowedByDataset[batch.dataset_type as Dataset]?.includes(field) || typeof header !== "string" || !header.trim() || header.length > 128)) {
+        return fail(req, "INVALID_MAPPING", 400, "Map only supported fields to non-empty source column names.");
+      }
       const { error } = await db.from("orbit_intake_batches").update({ mapping, status: "MAPPED", updated_at: new Date().toISOString() }).eq("id", batchId).eq("tenant_id", actor.tenantId);
       if (error) return fail(req, "MAPPING_SAVE_FAILED", 500, "The field mapping could not be saved.");
       await audit(db, actor, batchId, "INTAKE_MAPPING_SAVED", { mapped_fields: Object.keys(mapping) });
@@ -320,6 +333,7 @@ Deno.serve(async (req: Request) => {
       const required = requiredByDataset[batch.dataset_type as Dataset];
       const seen = new Set<string>();
       let valid = 0, invalid = 0, duplicates = 0;
+      const updates: Array<Record<string, unknown>> = [];
       for (const row of staged) {
         const normalized = normalizeRow(row.raw_payload as Record<string,string>, mapping);
         const issues: Array<{ field: string; code: string }> = [];
@@ -331,11 +345,15 @@ Deno.serve(async (req: Request) => {
         if (normalized.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized.email)) issues.push({ field: "email", code: "INVALID_EMAIL_FORMAT" });
         const rowStatus = issues.some((x) => x.code === "DUPLICATE_SOURCE_KEY_IN_BATCH") ? "DUPLICATE" : issues.length ? "INVALID" : "VALID";
         if (rowStatus === "VALID") valid++; else if (rowStatus === "DUPLICATE") duplicates++; else invalid++;
-        const { error: rowError } = await db.from("orbit_intake_staged_rows").update({
+        updates.push({
+          id: row.id, tenant_id: actor.tenantId, source_record_key: key || null,
           normalized_payload: normalized, validation_issues: issues, row_status: rowStatus,
           change_action: rowStatus === "VALID" ? "CREATE" : rowStatus === "DUPLICATE" ? "CONFLICT" : "UNASSESSED",
-        }).eq("id", row.id).eq("tenant_id", actor.tenantId);
-        if (rowError) return fail(req, "VALIDATION_WRITE_FAILED", 500, "Validation results could not be saved.");
+        });
+      }
+      for (let i = 0; i < updates.length; i += 250) {
+        const { error: writeError } = await db.from("orbit_intake_staged_rows").upsert(updates.slice(i, i + 250), { onConflict: "id" });
+        if (writeError) return fail(req, "VALIDATION_WRITE_FAILED", 500, "Validation results could not be saved.");
       }
       const counts = { total: staged.length, valid, invalid, duplicates, conflicts: 0, updates: 0, creates: valid };
       const status = invalid || duplicates ? "AWAITING_REVIEW" : "VALIDATED";
