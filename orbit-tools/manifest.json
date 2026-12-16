@@ -75,6 +75,10 @@
         {
           "file": "04_orbit_data_intake.sql",
           "note": "Additive secure private staging foundation; staging-first, reviewed before production."
+        },
+        {
+          "file": "05_orbit_data_intake_audit_hardening.sql",
+          "note": "Tighten service-role table privileges; keep intake audit append-only."
         }
       ]
     },
