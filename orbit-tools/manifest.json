@@ -83,6 +83,10 @@
         {
           "file": "06_orbit_data_intake_student_commit.sql",
           "note": "Atomic tenant-scoped student SIS promotion after validated review; no Auth or guardian binding."
+        },
+        {
+          "file": "08_orbit_intake_source_key_index.sql",
+          "note": "Keep duplicate source keys as reviewable validation rows; use non-unique lookup index."
         }
       ]
     },
