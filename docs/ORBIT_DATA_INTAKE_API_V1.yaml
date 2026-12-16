@@ -152,6 +152,8 @@ paths:
                 tableName: { type: string }
                 keyColumn: { type: string }
                 updatedAtColumn: { type: string }
+                scopeColumn: { type: string, description: Required for school- or contractor-scoped sources }
+                scopeValue: { type: string, description: Exact source value for the caller module scope }
                 datasetType: { type: string, enum: [STUDENTS, GUARDIANS, EMPLOYEES, DISPATCH_PERSONNEL] }
                 mapping:
                   type: object
