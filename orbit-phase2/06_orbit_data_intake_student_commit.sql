@@ -33,6 +33,12 @@ BEGIN
   IF p_tenant_id IS NULL OR p_batch_id IS NULL OR p_actor_id IS NULL THEN
     RAISE EXCEPTION 'INVALID_COMMIT_REQUEST' USING ERRCODE='22023';
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.staff_profiles sp
+    WHERE sp.id=p_actor_id AND sp.tenant_id=p_tenant_id AND sp.is_active=true AND sp.archived_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'ACTIVE_TENANT_STAFF_REQUIRED' USING ERRCODE='42501';
+  END IF;
 
   SELECT * INTO v_batch
   FROM public.orbit_intake_batches
