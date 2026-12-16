@@ -21,12 +21,14 @@ export async function inspectPostgresSource(
   tableName: string,
   keyColumn: string,
   updatedAtColumn?: string | null,
+  scopeColumn?: string | null,
 ) {
   const parsed = parseAllowedConnection(connectionString, allowedHosts.map((h) => h.toLowerCase()));
   const schema = assertIdentifier(schemaName);
   const table = assertIdentifier(tableName);
   const key = assertIdentifier(keyColumn);
   const updated = updatedAtColumn ? assertIdentifier(updatedAtColumn) : null;
+  const scope = scopeColumn ? assertIdentifier(scopeColumn) : null;
   const sql = postgres(connectionString, {
     ssl: "require",
     connect_timeout: 5,
@@ -63,7 +65,7 @@ export async function inspectPostgresSource(
         [schemaName, tableName],
       );
       const names = new Set(columns.map((c: { column_name: string }) => c.column_name));
-      if (!names.has(keyColumn) || (updatedAtColumn && !names.has(updatedAtColumn))) throw new Error("SOURCE_COLUMN_NOT_FOUND");
+      if (!names.has(keyColumn) || (updatedAtColumn && !names.has(updatedAtColumn)) || (scopeColumn && !names.has(scopeColumn))) throw new Error("SOURCE_COLUMN_NOT_FOUND");
       const [sample] = await tx.unsafe(`select ${key} from ${schema}.${table} limit 1`);
       if (sample && sample[keyColumn] == null) throw new Error("SOURCE_KEY_NULL");
       return {
@@ -84,7 +86,7 @@ export async function inspectPostgresSource(
 export async function readPostgresRows(
   connectionString: string,
   allowedHosts: string[],
-  source: { schema: string; table: string; keyColumn: string; updatedAtColumn?: string | null },
+  source: { schema: string; table: string; keyColumn: string; updatedAtColumn?: string | null; scopeColumn?: string | null; scopeValue?: string | null },
   mode: "FULL" | "DELTA",
   watermark?: string | null,
 ) {
@@ -93,6 +95,8 @@ export async function readPostgresRows(
   const table = assertIdentifier(source.table);
   const key = assertIdentifier(source.keyColumn);
   const updated = source.updatedAtColumn ? assertIdentifier(source.updatedAtColumn) : null;
+  const scope = source.scopeColumn ? assertIdentifier(source.scopeColumn) : null;
+  if (scope && !source.scopeValue) throw new Error("SOURCE_SCOPE_FILTER_REQUIRED");
   if (mode === "DELTA" && (!updated || !watermark)) throw new Error("DELTA_WATERMARK_REQUIRED");
   const sql = postgres(connectionString, {
     ssl: "require", connect_timeout: 5, idle_timeout: 1, max: 1, prepare: false, onnotice: () => {},
@@ -101,9 +105,12 @@ export async function readPostgresRows(
     return await sql.begin(async (tx) => {
       await tx.unsafe("SET TRANSACTION READ ONLY");
       const query = mode === "DELTA"
-        ? `select * from ${schema}.${table} where ${updated} > $1 order by ${updated} asc, ${key} asc limit 5001`
-        : `select * from ${schema}.${table} order by ${key} asc limit 5001`;
-      const rows = mode === "DELTA" ? await tx.unsafe(query, [watermark]) : await tx.unsafe(query);
+        ? `select * from ${schema}.${table} where ${scope ? scope + " = $1 and " : ""}${updated} > ${scope ? 2 : 1} order by ${updated} asc, ${key} asc limit 5001`
+        : `select * from ${schema}.${table} ${scope ? "where " + scope + " = $1 " : ""}order by ${key} asc limit 5001`;
+      const params = mode === "DELTA"
+        ? (scope ? [source.scopeValue, watermark] : [watermark])
+        : (scope ? [source.scopeValue] : []);
+      const rows = await tx.unsafe(query, params);
       if (rows.length > 5000) throw new Error("SOURCE_ROW_LIMIT_EXCEEDED");
       return rows.map((row: Record<string, unknown>) => {
         const raw: Record<string, string> = {};
