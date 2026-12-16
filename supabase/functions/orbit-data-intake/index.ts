@@ -448,7 +448,7 @@ Deno.serve(async (req: Request) => {
     if (req.method === "POST" && batchId && action === "commit") {
       const batch = await getBatch(db, actor, batchId);
       if (body.confirm !== true) return fail(req, "EXPLICIT_CONFIRMATION_REQUIRED", 400, "Confirm the student roster commit.");
-      if (batch.dataset_type !== "STUDENTS" || batch.status !== "VALIDATED") throw new Error("BATCH_STATE_INVALID");
+      if (batch.dataset_type !== "STUDENTS" || !["VALIDATED", "COMMITTED"].includes(batch.status)) throw new Error("BATCH_STATE_INVALID");
       const { data, error } = await db.rpc("orbit_intake_commit_students", {
         p_tenant_id: actor.tenantId, p_batch_id: batchId, p_actor_id: actor.id,
       });
