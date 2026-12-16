@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS private.orbit_intake_batches (
   expires_at timestamptz NOT NULL DEFAULT (clock_timestamp() + interval '7 days'),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  CONSTRAINT orbit_intake_batches_id_tenant_uq UNIQUE (id, tenant_id),
   CONSTRAINT orbit_intake_batches_file_metadata_check CHECK (
     (storage_path IS NULL AND file_name IS NULL AND file_size_bytes IS NULL AND file_sha256 IS NULL)
     OR
