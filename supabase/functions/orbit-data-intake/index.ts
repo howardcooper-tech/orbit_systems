@@ -81,6 +81,9 @@ async function authorize(req: Request, portalInput: unknown, parentPortalInput: 
     if (!["CENTRAL", "CONTROL"].includes(parentPortal) || !["Command", "Superintendent"].includes(r)) {
       return { error: { code: "COMMAND_INTAKE_AUTHORITY_REQUIRED", status: 403, message: "Command intake requires delegated authority from Central or Control." } };
     }
+    if (parentPortal === "CENTRAL" && r === "Command" && !staff.school_id) {
+      return { error: { code: "COMMAND_SCHOOL_SCOPE_REQUIRED", status: 403, message: "Command must inherit an assigned Central school scope." } };
+    }
     if (parentPortal === "CONTROL") {
       if (!staff.contractor_id) return { error: { code: "COMMAND_CONTRACTOR_SCOPE_REQUIRED", status: 403, message: "Command must inherit an assigned contractor scope." } };
       const { data: allowed, error } = await user.rpc("orbit_has_operator_permission", {
@@ -231,7 +234,7 @@ Deno.serve(async (req: Request) => {
           !isObject(mapping) || Object.entries(mapping).some(([field, header]) => !allowedByDataset[datasetType]?.includes(field) || typeof header !== "string" || !header.trim())) {
         return fail(req, "INVALID_SOURCE_PROFILE", 400, "Provide a source code, display name, PostgreSQL connection, table, stable key, dataset, and field mapping.");
       }
-      const needsScopeFilter = actor.portal === "CONTROL" || actor.portal === "COMMAND" || actor.role === "Principal";
+      const needsScopeFilter = actor.portal === "CONTROL" || (actor.portal === "COMMAND" && (actor.parentPortal === "CONTROL" || Boolean(actor.schoolId))) || actor.role === "Principal";
       if (needsScopeFilter && (!scopeColumn || !scopeValue || scopeValue.length > 120)) return fail(req, "SOURCE_SCOPE_FILTER_REQUIRED", 400, "School- and contractor-scoped sources must provide a source scope column and exact scope value.");
       const allowedHosts = (Deno.env.get("ORBIT_INTAKE_DB_HOST_ALLOWLIST") ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
       if (!allowedHosts.length) return fail(req, "DATABASE_CONNECTOR_NOT_CONFIGURED", 503, "The server-side database host allowlist has not been configured.");
@@ -243,7 +246,7 @@ Deno.serve(async (req: Request) => {
         return fail(req, mapped.code, mapped.status, mapped.message);
       }
       const providerType = actor.portal === "CENTRAL" || (actor.portal === "COMMAND" && actor.parentPortal === "CENTRAL") ? "SIS" : "IDENTITY";
-      const scopeType = actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : actor.portal === "COMMAND" || actor.role === "Principal" ? "SCHOOL" : "DISTRICT";
+      const scopeType = actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : (actor.portal === "COMMAND" && actor.schoolId) || actor.role === "Principal" ? "SCHOOL" : "DISTRICT";
       const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : scopeType === "SCHOOL" ? actor.schoolId : actor.tenantId;
       const configuration = {
         connector_type: "POSTGRESQL", connector_status: "VERIFIED", read_only_verified: true,
@@ -311,7 +314,7 @@ Deno.serve(async (req: Request) => {
         const { data: source, error: sourceError } = await db.from("orbit_integration_sources").select("id,configuration").eq("id", sourceId).eq("tenant_id", actor.tenantId).maybeSingle();
         const cfg = source && isObject(source.configuration) ? source.configuration : {};
         if (sourceError || !source || cfg.intake_owner_portal !== actor.portal ||
-            (actor.portal === "COMMAND" && cfg.parent_portal !== actor.parentPortal) ||
+            (actor.portal === "COMMAND" && (cfg.parent_portal !== actor.parentPortal || (actor.schoolId && cfg.scope_id !== actor.schoolId))) ||
             ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && cfg.scope_id !== actor.contractorId) || (actor.portal === "CENTRAL" && actor.role === "Principal" && (cfg.scope_type !== "SCHOOL" || cfg.scope_id !== actor.schoolId))) return fail(req, "SOURCE_NOT_FOUND", 404, "The source profile is not available in this module and tenant scope.");
       }
       const { data, error } = await db.from("orbit_intake_batches").insert({
@@ -467,7 +470,7 @@ Deno.serve(async (req: Request) => {
       if (sourceError || !source || source.status !== "ACTIVE") throw new Error("SOURCE_NOT_FOUND");
       const sourceConfig = isObject(source.configuration) ? source.configuration : {};
       if (sourceConfig.connector_type !== "POSTGRESQL" || sourceConfig.connector_status !== "VERIFIED" ||
-          sourceConfig.intake_owner_portal !== actor.portal || (actor.portal === "COMMAND" && sourceConfig.parent_portal !== actor.parentPortal) ||
+          sourceConfig.intake_owner_portal !== actor.portal || (actor.portal === "COMMAND" && (sourceConfig.parent_portal !== actor.parentPortal || (actor.schoolId && sourceConfig.scope_id !== actor.schoolId))) ||
           ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && sourceConfig.scope_id !== actor.contractorId) ||
           (actor.portal === "CENTRAL" && actor.role === "Principal" && (sourceConfig.scope_type !== "SCHOOL" || sourceConfig.scope_id !== actor.schoolId))) throw new Error("SOURCE_NOT_FOUND");
       const allowHosts = (Deno.env.get("ORBIT_INTAKE_DB_HOST_ALLOWLIST") ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
