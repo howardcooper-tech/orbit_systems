@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS public.orbit_intake_batches (
   tenant_id uuid NOT NULL REFERENCES public.districts(id) ON DELETE RESTRICT,
   created_by uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
   portal_source text NOT NULL CHECK (portal_source IN ('CENTRAL','CONTROL','COMMAND','BAY')),
+  parent_portal text CHECK (parent_portal IS NULL OR parent_portal IN ('CENTRAL','CONTROL')),
+  CONSTRAINT orbit_intake_batches_parent_scope_check CHECK ((portal_source = 'COMMAND' AND parent_portal IS NOT NULL) OR (portal_source <> 'COMMAND' AND parent_portal IS NULL)),
   dataset_type text NOT NULL CHECK (dataset_type IN ('STUDENTS','GUARDIANS','EMPLOYEES','DISPATCH_PERSONNEL')),
   intake_mode text NOT NULL CHECK (intake_mode IN ('MANUAL_FILE','DATABASE_MIGRATION','RECURRING_SYNC')),
   status text NOT NULL DEFAULT 'CREATED' CHECK (status IN (
