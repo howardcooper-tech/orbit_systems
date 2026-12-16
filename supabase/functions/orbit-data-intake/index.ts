@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { MAX_ROWS, MAX_COLUMNS, MAX_CELL, parseCsv, parseWorkbook, rowsToObjects, requiredByDataset, allowedByDataset, normalizeRow } from "./parser.ts";
+import { inspectPostgresSource, readPostgresRows } from "./connector.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
@@ -139,6 +140,15 @@ function mapError(e: unknown) {
     BATCH_STATE_INVALID: [409, "The batch is not in a state that allows this operation."],
     MAPPING_REQUIRED: [409, "Map the required source columns before validation."],
     SOURCE_NOT_FOUND: [404, "The source profile was not found in this tenant."],
+    INVALID_SOURCE_IDENTIFIER: [400, "Use simple lowercase PostgreSQL schema, table, and column identifiers."],
+    INVALID_CONNECTION_STRING: [400, "The PostgreSQL connection details are incomplete."],
+    POSTGRES_ONLY: [400, "The first database connector supports PostgreSQL sources."],
+    SOURCE_HOST_NOT_ALLOWLISTED: [403, "This database host is not on Orbit's server-side allowlist."],
+    SOURCE_ROLE_NOT_READ_ONLY: [403, "The source database account must be strictly read-only."],
+    SOURCE_COLUMN_NOT_FOUND: [400, "The source key or update column does not exist in the selected table."],
+    SOURCE_KEY_NULL: [400, "The source key must be populated for source records."],
+    SOURCE_ROW_LIMIT_EXCEEDED: [413, "The source query returned more than 5,000 rows. Narrow the source scope."],
+    DELTA_WATERMARK_REQUIRED: [409, "Recurring sync requires an updated-at column and a prior successful watermark."],
     CONNECTOR_NOT_CONFIGURED: [409, "The database connector is not configured. The request remains safely queued."],
   };
   const [status, message] = known[m] ?? [400, "Orbit could not process this intake request."];
@@ -194,20 +204,57 @@ Deno.serve(async (req: Request) => {
     if (req.method === "POST" && action === "sources") {
       const sourceCode = typeof body.sourceCode === "string" ? body.sourceCode.trim().toUpperCase() : "";
       const displayName = typeof body.displayName === "string" ? body.displayName.trim() : "";
-      const providerType = actor.portal === "CENTRAL" || actor.portal === "COMMAND" ? "SIS" : "IDENTITY";
-      if (!/^[A-Z0-9_-]{2,40}$/.test(sourceCode) || !displayName || displayName.length > 120) return fail(req, "INVALID_SOURCE_PROFILE", 400, "Provide a source code and display name.");
-      const { data, error } = await db.from("orbit_integration_sources").insert({
+      const connectionString = typeof body.connectionString === "string" ? body.connectionString : "";
+      const schemaName = typeof body.schemaName === "string" ? body.schemaName.trim() : "public";
+      const tableName = typeof body.tableName === "string" ? body.tableName.trim() : "";
+      const keyColumn = typeof body.keyColumn === "string" ? body.keyColumn.trim() : "";
+      const updatedAtColumn = typeof body.updatedAtColumn === "string" ? body.updatedAtColumn.trim() : null;
+      const datasetType = String(body.datasetType ?? "").toUpperCase() as Dataset;
+      const mapping = body.mapping;
+      if (!/^[A-Z0-9_-]{2,40}$/.test(sourceCode) || !displayName || displayName.length > 120 ||
+          !connectionString || !tableName || !keyColumn || !requiredByDataset[datasetType] ||
+          !isObject(mapping) || Object.entries(mapping).some(([field, header]) => !allowedByDataset[datasetType]?.includes(field) || typeof header !== "string" || !header.trim())) {
+        return fail(req, "INVALID_SOURCE_PROFILE", 400, "Provide a source code, display name, PostgreSQL connection, table, stable key, dataset, and field mapping.");
+      }
+      const allowedHosts = (Deno.env.get("ORBIT_INTAKE_DB_HOST_ALLOWLIST") ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+      if (!allowedHosts.length) return fail(req, "DATABASE_CONNECTOR_NOT_CONFIGURED", 503, "The server-side database host allowlist has not been configured.");
+      let inspected;
+      try {
+        inspected = await inspectPostgresSource(connectionString, allowedHosts, schemaName, tableName, keyColumn, updatedAtColumn);
+      } catch (error) {
+        const mapped = mapError(error);
+        return fail(req, mapped.code, mapped.status, mapped.message);
+      }
+      const providerType = actor.portal === "CENTRAL" || (actor.portal === "COMMAND" && actor.parentPortal === "CENTRAL") ? "SIS" : "IDENTITY";
+      const scopeType = actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : "DISTRICT";
+      const scopeId = scopeType === "CONTRACTOR" ? actor.contractorId : actor.tenantId;
+      const configuration = {
+        connector_type: "POSTGRESQL", connector_status: "VERIFIED", read_only_verified: true,
+        verified_at: new Date().toISOString(), source_schema: schemaName, source_table: tableName,
+        source_key_column: keyColumn, source_updated_at_column: updatedAtColumn,
+        dataset_type: datasetType, mapping, intake_owner_portal: actor.portal, parent_portal: actor.parentPortal,
+        scope_type: scopeType, scope_id: scopeId, roster_sync_enabled: false, schedule_requested: false,
+        source_database_label: inspected.database, source_host_label: inspected.host,
+      };
+      const { data: source, error: sourceError } = await db.from("orbit_integration_sources").insert({
         tenant_id: actor.tenantId, source_code: sourceCode, display_name: displayName,
-        provider_type: providerType, connection_mode: "MANUAL", status: "ACTIVE",
-        configuration: { connector_status: "NOT_CONFIGURED", roster_sync_enabled: false, schedule_requested: false, intake_owner_portal: actor.portal, parent_portal: actor.parentPortal, scope_type: actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? "CONTRACTOR" : "DISTRICT", scope_id: actor.portal === "CONTROL" || actor.parentPortal === "CONTROL" ? actor.contractorId : actor.tenantId },
+        provider_type: providerType, connection_mode: "API", status: "ACTIVE", configuration,
       }).select("id,source_code,display_name,provider_type,connection_mode,status,configuration").single();
-      if (error) return fail(req, "SOURCE_PROFILE_CREATE_FAILED", 409, "The source profile could not be created. Check for an existing source code.");
+      if (sourceError || !source) return fail(req, "SOURCE_PROFILE_CREATE_FAILED", 409, "The source profile could not be created. Check for an existing source code.");
+      const { error: secretError } = await db.rpc("orbit_intake_store_source_secret", {
+        p_tenant_id: actor.tenantId, p_source_id: source.id, p_secret: connectionString,
+      });
+      if (secretError) {
+        await db.from("orbit_integration_sources").delete().eq("id", source.id).eq("tenant_id", actor.tenantId);
+        console.error("source credential storage failed", { code: secretError.code });
+        return fail(req, "SOURCE_SECRET_STORAGE_FAILED", 500, "The connection secret could not be stored securely. No source was activated.");
+      }
       const { error: auditError } = await db.from("orbit_overlay_audit_events").insert({
-        tenant_id: actor.tenantId, event_type: "INTAKE_SOURCE_PROFILE_CREATED", actor_id: actor.id, source_id: data.id,
-        data_domain: "IDENTITY_ACCESS", event_data: { portal_source: actor.portal, provider_type: providerType, connector_status: "NOT_CONFIGURED" },
+        tenant_id: actor.tenantId, event_type: "INTAKE_SOURCE_PROFILE_VERIFIED", actor_id: actor.id, source_id: source.id,
+        data_domain: "IDENTITY_ACCESS", event_data: { portal_source: actor.portal, provider_type: providerType, connector_type: "POSTGRESQL", host: inspected.host, database: inspected.database, read_only_verified: true },
       });
       if (auditError) console.error("source audit write failed", { code: auditError.code });
-      return reply(req, { ok: true, source: data, connectorStatus: "NOT_CONFIGURED" }, 201);
+      return reply(req, { ok: true, source: { ...source, configuration: { ...configuration, connectionString: undefined } }, connectorStatus: "VERIFIED", readOnlyVerified: true }, 201);
     }
 
     if (req.method === "PUT" && action === "schedule" && batchId) {
