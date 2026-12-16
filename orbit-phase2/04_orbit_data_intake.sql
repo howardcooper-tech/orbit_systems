@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS public.orbit_intake_batches (
   error_summary jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(error_summary) = 'array'),
   idempotency_key text,
   sync_request_id uuid REFERENCES public.orbit_roster_sync_requests(id) ON DELETE SET NULL,
+  source_watermark text,
   reviewed_by uuid REFERENCES auth.users(id) ON DELETE RESTRICT,
   reviewed_at timestamptz,
   committed_at timestamptz,
