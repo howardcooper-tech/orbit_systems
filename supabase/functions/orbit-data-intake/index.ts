@@ -334,7 +334,7 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === "POST" && batchId && action === "upload") {
       const batch = await getBatch(db, actor, batchId);
-      if (batch.status !== "CREATED" && batch.status !== "QUARANTINED") throw new Error("BATCH_STATE_INVALID");
+      if (!["CREATED", "QUARANTINED", "AWAITING_REVIEW"].includes(batch.status)) throw new Error("BATCH_STATE_INVALID");
       const form = await req.formData();
       const file = form.get("file");
       if (!(file instanceof File)) return fail(req, "FILE_REQUIRED", 400, "Choose a CSV or XLSX file.");
@@ -352,6 +352,7 @@ Deno.serve(async (req: Request) => {
         status: "QUARANTINED", storage_path: path, file_name: name, file_size_bytes: file.size, file_sha256: sha, updated_at: new Date().toISOString(),
       }).eq("id", batchId).eq("tenant_id", actor.tenantId);
       if (error) { await db.storage.from(BUCKET).remove([path]); return fail(req, "BATCH_UPDATE_FAILED", 500, "The quarantined file could not be attached to the batch."); }
+      if (batch.storage_path && batch.storage_path !== path) await db.storage.from(BUCKET).remove([batch.storage_path]);
       await audit(db, actor, batchId, "INTAKE_FILE_QUARANTINED", { file_name: name, file_size_bytes: file.size, sha256: sha });
       return reply(req, { ok: true, batchId, status: "QUARANTINED", fileName: name, sizeBytes: file.size }, 202);
     }
@@ -382,7 +383,7 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === "PUT" && batchId && action === "mapping") {
       const batch = await getBatch(db, actor, batchId);
-      if (!["PARSED", "MAPPED"].includes(batch.status)) throw new Error("BATCH_STATE_INVALID");
+      if (!["PARSED", "MAPPED", "AWAITING_REVIEW"].includes(batch.status)) throw new Error("BATCH_STATE_INVALID");
       const mapping = body.mapping;
       if (!isObject(mapping) || Object.keys(mapping).length > MAX_COLUMNS ||
           Object.entries(mapping).some(([field, header]) => !allowedByDataset[batch.dataset_type as Dataset]?.includes(field) || typeof header !== "string" || !header.trim() || header.length > 128)) {
