@@ -211,7 +211,7 @@ Deno.serve(async (req: Request) => {
         if (cfg.intake_owner_portal !== actor.portal && !(actor.portal === "CENTRAL" && cfg.intake_owner_portal === "COMMAND" && cfg.parent_portal === "CENTRAL") &&
             !(actor.portal === "CONTROL" && cfg.intake_owner_portal === "COMMAND" && cfg.parent_portal === "CONTROL")) return false;
         if (actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") return cfg.scope_id === actor.contractorId;
-        if (actor.portal === "CENTRAL" && actor.role === "Principal") return cfg.scope_type === "SCHOOL" && cfg.scope_id === actor.schoolId;
+        if ((actor.portal === "COMMAND" || actor.portal === "CENTRAL") && actor.schoolId) return cfg.scope_type === "SCHOOL" && cfg.scope_id === actor.schoolId;
         return true;
       });
       return reply(req, { ok: true, sources: visible });
@@ -286,7 +286,7 @@ Deno.serve(async (req: Request) => {
       if (sourceError || !source) throw new Error("SOURCE_NOT_FOUND");
       const configuration = isObject(source.configuration) ? source.configuration : {};
       if (configuration.intake_owner_portal !== actor.portal ||
-          (actor.portal === "COMMAND" && configuration.parent_portal !== actor.parentPortal) ||
+          (actor.portal === "COMMAND" && (configuration.parent_portal !== actor.parentPortal || (actor.schoolId && configuration.scope_id !== actor.schoolId))) ||
           ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && configuration.scope_id !== actor.contractorId) || (actor.portal === "CENTRAL" && actor.role === "Principal" && (configuration.scope_type !== "SCHOOL" || configuration.scope_id !== actor.schoolId))) throw new Error("SOURCE_NOT_FOUND");
       const nextConfig = { ...configuration, schedule_requested: body.enabled === true, schedule_cadence: cadence, roster_sync_enabled: false, connector_status: "NOT_CONFIGURED" };
       const { error } = await db.from("orbit_integration_sources").update({ configuration: nextConfig, updated_at: new Date().toISOString() }).eq("id", sourceId).eq("tenant_id", actor.tenantId);
