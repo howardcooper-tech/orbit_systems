@@ -1,0 +1,32 @@
+name: Orbit data intake tests
+
+on:
+  pull_request:
+    paths:
+      - "supabase/functions/orbit-data-intake/**"
+      - ".github/workflows/orbit-data-intake-tests.yml"
+  push:
+    branches:
+      - main
+      - "feat/orbit-data-intake-foundation"
+    paths:
+      - "supabase/functions/orbit-data-intake/**"
+      - ".github/workflows/orbit-data-intake-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  parser-tests:
+    name: Deno parser tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Run parser tests
+        working-directory: supabase/functions/orbit-data-intake
+        run: deno test --no-check parser_test.ts
