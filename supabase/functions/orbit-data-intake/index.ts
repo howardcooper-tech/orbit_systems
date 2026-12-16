@@ -302,6 +302,7 @@ Deno.serve(async (req: Request) => {
         dataset_type: dataset, intake_mode: mode, status: "CREATED",
         scope_type: scopeType, scope_id: scopeId, idempotency_key: idempotencyKey || null,
         source_id: sourceId,
+        mapping: sourceId ? ((await db.from("orbit_integration_sources").select("configuration").eq("id", sourceId).eq("tenant_id", actor.tenantId).single()).data?.configuration?.mapping ?? {}) : {},
       }).select("id,status,dataset_type,intake_mode,portal_source,created_at").single();
       if (error) return fail(req, "BATCH_CREATE_FAILED", 400, "Orbit could not create the intake batch. Check the source and request details.");
       await audit(db, actor, data.id, "INTAKE_BATCH_CREATED", { dataset_type: dataset, intake_mode: mode, portal_source: actor.portal });
@@ -434,21 +435,53 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === "POST" && batchId && action === "sync") {
       const batch = await getBatch(db, actor, batchId);
-      if (batch.intake_mode === "MANUAL_FILE") return fail(req, "NOT_A_DATABASE_SOURCE", 400, "This batch was created from a file, not a database source.");
+      if (!["DATABASE_MIGRATION", "RECURRING_SYNC"].includes(batch.intake_mode)) return fail(req, "NOT_A_DATABASE_SOURCE", 400, "This batch was not created from a database source.");
+      if (batch.status !== "CREATED") throw new Error("BATCH_STATE_INVALID");
       if (!batch.source_id) return fail(req, "SOURCE_REQUIRED", 400, "Select a configured database source profile.");
       const { data: source, error: sourceError } = await db.from("orbit_integration_sources").select("id,connection_mode,status,configuration").eq("id", batch.source_id).eq("tenant_id", actor.tenantId).maybeSingle();
-      if (sourceError || !source) throw new Error("SOURCE_NOT_FOUND");
+      if (sourceError || !source || source.status !== "ACTIVE") throw new Error("SOURCE_NOT_FOUND");
       const sourceConfig = isObject(source.configuration) ? source.configuration : {};
-      if (sourceConfig.intake_owner_portal !== actor.portal || (actor.portal === "COMMAND" && sourceConfig.parent_portal !== actor.parentPortal) ||
+      if (sourceConfig.connector_type !== "POSTGRESQL" || sourceConfig.connector_status !== "VERIFIED" ||
+          sourceConfig.intake_owner_portal !== actor.portal || (actor.portal === "COMMAND" && sourceConfig.parent_portal !== actor.parentPortal) ||
           ((actor.portal === "CONTROL" || actor.parentPortal === "CONTROL") && sourceConfig.scope_id !== actor.contractorId)) throw new Error("SOURCE_NOT_FOUND");
-      const mode = batch.intake_mode === "DATABASE_MIGRATION" ? "FULL" : "DELTA";
-      const { data: request, error } = await userClient(req.headers.get("authorization")!.replace(/^Bearer\s+/i, "")).rpc("orbit_request_roster_sync", {
-        p_portal_source: actor.portal, p_source_id: source.id, p_mode: mode, p_scope_type: batch.scope_type, p_scope_id: batch.scope_id,
-      });
-      if (error) return fail(req, "SYNC_REQUEST_DENIED", 403, "The database sync request was denied by Orbit's roster-sync authorization.");
-      await db.from("orbit_intake_batches").update({ status: "APPROVED_FOR_SYNC", sync_request_id: request.request_id, updated_at: new Date().toISOString() }).eq("id", batchId).eq("tenant_id", actor.tenantId);
-      await audit(db, actor, batchId, "INTAKE_DATABASE_SYNC_QUEUED", { sync_request_id: request.request_id, sync_mode: mode });
-      return reply(req, { ok: true, batchId, syncRequest: request, connectorStatus: source.connection_mode === "MANUAL" ? "WAITING_FOR_CONNECTOR" : "QUEUED" }, 202);
+      const allowHosts = (Deno.env.get("ORBIT_INTAKE_DB_HOST_ALLOWLIST") ?? "").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+      if (!allowHosts.length) return fail(req, "DATABASE_CONNECTOR_NOT_CONFIGURED", 503, "The server-side database host allowlist is not configured.");
+      const { data: secret, error: secretError } = await db.rpc("orbit_intake_read_source_secret", { p_source_id: source.id });
+      if (secretError || typeof secret !== "string" || !secret) return fail(req, "SOURCE_SECRET_UNAVAILABLE", 500, "The source credential is unavailable.");
+      const sourceSpec = {
+        schema: String(sourceConfig.source_schema),
+        table: String(sourceConfig.source_table),
+        keyColumn: String(sourceConfig.source_key_column),
+        updatedAtColumn: typeof sourceConfig.source_updated_at_column === "string" ? sourceConfig.source_updated_at_column : null,
+      };
+      await inspectPostgresSource(secret, allowHosts, sourceSpec.schema, sourceSpec.table, sourceSpec.keyColumn, sourceSpec.updatedAtColumn);
+      const previousWatermark = typeof sourceConfig.last_sync_watermark === "string" ? sourceConfig.last_sync_watermark : null;
+      const mode: "FULL" | "DELTA" = batch.intake_mode === "DATABASE_MIGRATION" || !previousWatermark ? "FULL" : "DELTA";
+      if (batch.intake_mode === "RECURRING_SYNC" && !sourceSpec.updatedAtColumn) throw new Error("DELTA_WATERMARK_REQUIRED");
+      const rawRows = await readPostgresRows(secret, allowHosts, sourceSpec, mode, previousWatermark);
+      const mapping = isObject(batch.mapping) ? batch.mapping as Record<string,string> : {};
+      if (!Object.keys(mapping).length) throw new Error("MAPPING_REQUIRED");
+      const inserts = rawRows.map((raw, index) => ({
+        tenant_id: actor.tenantId, batch_id: batchId, row_number: index + 1,
+        source_record_key: raw[sourceSpec.keyColumn] ?? null, raw_payload: raw,
+        normalized_payload: normalizeRow(raw, mapping), validation_issues: [],
+        row_status: "PENDING", change_action: "UNASSESSED",
+      }));
+      const { error: clearError } = await db.from("orbit_intake_staged_rows").delete().eq("tenant_id", actor.tenantId).eq("batch_id", batchId);
+      if (clearError) return fail(req, "STAGING_RESET_FAILED", 500, "Existing staged rows could not be safely replaced.");
+      for (let i = 0; i < inserts.length; i += 250) {
+        const { error: insertError } = await db.from("orbit_intake_staged_rows").insert(inserts.slice(i, i + 250));
+        if (insertError) return fail(req, "STAGING_WRITE_FAILED", 500, "The database rows could not be staged.");
+      }
+      const watermark = sourceSpec.updatedAtColumn
+        ? rawRows.map((r) => r[sourceSpec.updatedAtColumn!]).filter(Boolean).sort().at(-1) ?? previousWatermark
+        : null;
+      const { error: batchError } = await db.from("orbit_intake_batches").update({
+        status: "PARSED", counts: { total: rawRows.length }, source_watermark: watermark, updated_at: new Date().toISOString(),
+      }).eq("id", batchId).eq("tenant_id", actor.tenantId);
+      if (batchError) return fail(req, "BATCH_UPDATE_FAILED", 500, "The database batch status could not be updated.");
+      await audit(db, actor, batchId, "INTAKE_DATABASE_ROWS_STAGED", { row_count: rawRows.length, sync_mode: mode, source_id: source.id });
+      return reply(req, { ok: true, batchId, status: "PARSED", rows: rawRows.length, syncMode: mode, sourceWatermark: watermark, headers: Object.keys(rawRows[0] ?? {}) }, 202);
     }
 
     if (req.method === "GET" && batchId) {
