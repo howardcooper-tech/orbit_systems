@@ -29,20 +29,20 @@ Terminal / exception states: `rejected`, `cancelled`, `failed`, `partially_commi
 - Validation reports row number, field, severity, and safe error code; avoid copying student PII into application logs.
 - Duplicate detection uses tenant + source system + source record key. No fuzzy merge by name/date of birth.
 - Preview shows create/update/unchanged/conflict counts and a sample of field-level changes.
-- Commit requires a separate permission and explicit confirmation. The commit operation is idempotent and writes an immutable audit event.
+- Student roster commit requires explicit confirmation and is atomic/idempotent: it reconciles school code, tenant, SIS enrollment, and student records, then writes an audit event. Guardian and employee batches remain in the approved roster-sync queue until their identity/account-linking contracts are connected.
 - Rollback is a compensating batch operation, not deletion of audit history. Preserve the prior values needed for a reviewed restore.
 - Missing rows in a snapshot are **not** deactivated or deleted unless a complete snapshot is explicitly attested and a separate deactivation policy is approved.
 
 ## Canonical dataset families
 
-The first implementation should support these logical datasets with configurable field maps:
+The first implementation supports these logical datasets with configurable field maps. Canonical student promotion is implemented; guardian and employee promotion remains gated on their existing identity and Auth-linking workflows:
 
 - Students: source student ID, local/student number, grade, homeroom, school, enrollment status.
 - Parents / guardians / authorized adults: source person ID, contact fields, relationship, authorization status, effective dates.
 - Employees: HR source ID, staff identifier, role/title, department, school/contractor assignment, employment status.
 - Dispatchers and contractor personnel: employee/person source ID plus organization assignment and dispatch capability metadata.
 
-Do not treat a phone number or email as a durable identity key. Preserve source IDs and source-system namespace. Store relationship and authorization records as separate, effective-dated links. Do not let a roster import create family bindings; the existing invite-email handshake and account-creation flow remain authoritative.
+Do not treat a phone number or email as a durable identity key. Preserve source IDs and source-system namespace. Store relationship and authorization records as separate, effective-dated links. Do not let a roster import create family bindings; the existing invite-email handshake and account-creation flow remain authoritative. Student commits create/update only SIS enrollment and student records; grade and homeroom remain in staged normalized payloads because the inspected canonical tables have no matching fields.
 
 ## Tenant and module authorization
 
