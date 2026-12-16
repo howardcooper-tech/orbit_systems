@@ -2,7 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import ExcelJS from "npm:exceljs@4.4.0";
 
-const URL = Deno.env.get("SUPABASE_URL") ?? "";
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
 const ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -36,10 +36,10 @@ function fail(req: Request, code: string, status: number, message: string) {
   return reply(req, { ok: false, error: code, message }, status);
 }
 function serviceClient() {
-  return createClient(URL, SERVICE, { auth: { persistSession: false, autoRefreshToken: false } });
+  return createClient(SUPABASE_URL, SERVICE, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 function userClient(token: string) {
-  return createClient(URL, ANON, {
+  return createClient(SUPABASE_URL, ANON, {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { headers: { Authorization: `Bearer ${token}` } },
   });
@@ -198,13 +198,14 @@ function mapError(e: unknown) {
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: headers(req) });
-  if (!URL || !ANON || !SERVICE) return fail(req, "SERVER_CONFIGURATION_ERROR", 500, "Orbit intake is not configured.");
+  if (!SUPABASE_URL || !ANON || !SERVICE) return fail(req, "SERVER_CONFIGURATION_ERROR", 500, "Orbit intake is not configured.");
   if (!["GET", "POST", "PUT"].includes(req.method)) return fail(req, "METHOD_NOT_ALLOWED", 405, "Method not allowed.");
 
-  const url = new URL(req.url);
+  const url = new globalThis.URL(req.url);
   const parts = url.pathname.split("/").filter(Boolean);
   const action = parts.at(-1) ?? "";
-  const batchId = parts.length >= 2 && parts.at(-2) !== "orbit-data-intake" ? parts.at(-2) : "";
+  const knownActions = new Set(["batches","upload","parse","mapping","validate","approve","sync"]);
+  const batchId = parts.at(-2) === "orbit-data-intake" ? "" : knownActions.has(action) ? (parts.at(-2) ?? "") : action;
   let body: Record<string, unknown> = {};
   if (req.method !== "GET" && !req.headers.get("content-type")?.includes("multipart/form-data")) {
     try { const value = await req.json(); if (!isObject(value)) return fail(req, "INVALID_REQUEST", 400, "A JSON object is required."); body = value; }
