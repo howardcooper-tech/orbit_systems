@@ -5,7 +5,7 @@ export const MAX_COLUMNS = 64;
 export const MAX_CELL = 2048;
 
 export function parseCsv(input: string): string[][] {
-  input = input.replace(/^\\uFEFF/, "");
+  input = input.replace(/^\uFEFF/, "");
   const rows: string[][] = [];
   let row: string[] = [], cell = "", quoted = false;
   for (let i = 0; i < input.length; i++) {
@@ -23,7 +23,7 @@ export function parseCsv(input: string): string[][] {
   if (quoted) throw new Error("MALFORMED_CSV");
   if (cell.length || row.length) { row.push(cell.replace(/\r$/, "")); rows.push(row); }
   const nonEmpty = rows.filter((r) => r.some((v) => v.trim() !== ""));
-  if (nonEmpty.some((r) => r.some((v) => /^(?:[=+@]|-(?!\\d))/g.test(v.trimStart())))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
+  if (nonEmpty.some((r) => r.some((v) => /^(?:[=+@]|-(?!\d))/.test(v.trimStart())))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
   return nonEmpty;
 }
 
