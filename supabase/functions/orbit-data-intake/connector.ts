@@ -106,7 +106,7 @@ export async function readPostgresRows(
     return await sql.begin(async (tx) => {
       await tx.unsafe("SET TRANSACTION READ ONLY");
       const query = mode === "DELTA"
-        ? \`select * from \${schema}.\${table} where \${scope ? scope + " = $1 and " : ""}\${updated} > \${scope ? "$2" : "$1"} order by \${updated} asc, \${key} asc limit 5001\`
+        ? `select * from ${schema}.${table} where ${scope ? scope + " = $1 and " : ""}${updated} > ${scope ? "$2" : "$1"} order by ${updated} asc, ${key} asc limit 5001`
         : `select * from ${schema}.${table} ${scope ? "where " + scope + " = $1 " : ""}order by ${key} asc limit 5001`;
       const params = mode === "DELTA"
         ? (scope ? [source.scopeValue, watermark] : [watermark])
