@@ -92,8 +92,6 @@ ALTER TABLE private.orbit_intake_staged_rows FORCE ROW LEVEL SECURITY;
 ALTER TABLE private.orbit_intake_audit_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE private.orbit_intake_audit_events FORCE ROW LEVEL SECURITY;
 
-REVOKE ALL ON SCHEMA private FROM PUBLIC, anon, authenticated;
-GRANT USAGE ON SCHEMA private TO service_role;
 REVOKE ALL ON private.orbit_intake_batches FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON private.orbit_intake_staged_rows FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON private.orbit_intake_audit_events FROM PUBLIC, anon, authenticated;
