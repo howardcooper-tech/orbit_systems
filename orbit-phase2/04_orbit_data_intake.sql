@@ -3,9 +3,7 @@
 
 BEGIN;
 
-CREATE SCHEMA IF NOT EXISTS private;
-
-CREATE TABLE IF NOT EXISTS private.orbit_intake_batches (
+CREATE TABLE IF NOT EXISTS public.orbit_intake_batches (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL REFERENCES public.districts(id) ON DELETE RESTRICT,
   created_by uuid NOT NULL REFERENCES auth.users(id) ON DELETE RESTRICT,
@@ -43,17 +41,17 @@ CREATE TABLE IF NOT EXISTS private.orbit_intake_batches (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS orbit_intake_batches_idempotency_uq
-  ON private.orbit_intake_batches (tenant_id, idempotency_key)
+  ON public.orbit_intake_batches (tenant_id, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS orbit_intake_batches_tenant_created_idx
-  ON private.orbit_intake_batches (tenant_id, created_at DESC);
+  ON public.orbit_intake_batches (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS orbit_intake_batches_status_idx
-  ON private.orbit_intake_batches (status, updated_at);
+  ON public.orbit_intake_batches (status, updated_at);
 
-CREATE TABLE IF NOT EXISTS private.orbit_intake_staged_rows (
+CREATE TABLE IF NOT EXISTS public.orbit_intake_staged_rows (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL REFERENCES public.districts(id) ON DELETE RESTRICT,
-  batch_id uuid NOT NULL REFERENCES private.orbit_intake_batches(id) ON DELETE CASCADE,
+  batch_id uuid NOT NULL REFERENCES public.orbit_intake_batches(id) ON DELETE CASCADE,
   row_number integer NOT NULL CHECK (row_number > 0),
   source_record_key text,
   raw_payload jsonb NOT NULL CHECK (jsonb_typeof(raw_payload) = 'object'),
@@ -64,40 +62,40 @@ CREATE TABLE IF NOT EXISTS private.orbit_intake_staged_rows (
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT orbit_intake_staged_rows_batch_row_uq UNIQUE (batch_id, row_number),
   CONSTRAINT orbit_intake_staged_rows_tenant_batch_fk FOREIGN KEY (batch_id, tenant_id)
-    REFERENCES private.orbit_intake_batches(id, tenant_id) ON DELETE CASCADE
+    REFERENCES public.orbit_intake_batches(id, tenant_id) ON DELETE CASCADE
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS orbit_intake_staged_rows_source_key_uq
-  ON private.orbit_intake_staged_rows (tenant_id, batch_id, source_record_key)
+  ON public.orbit_intake_staged_rows (tenant_id, batch_id, source_record_key)
   WHERE source_record_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS orbit_intake_staged_rows_batch_status_idx
-  ON private.orbit_intake_staged_rows (tenant_id, batch_id, row_status);
+  ON public.orbit_intake_staged_rows (tenant_id, batch_id, row_status);
 
-CREATE TABLE IF NOT EXISTS private.orbit_intake_audit_events (
+CREATE TABLE IF NOT EXISTS public.orbit_intake_audit_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL REFERENCES public.districts(id) ON DELETE RESTRICT,
-  batch_id uuid REFERENCES private.orbit_intake_batches(id) ON DELETE SET NULL,
+  batch_id uuid REFERENCES public.orbit_intake_batches(id) ON DELETE SET NULL,
   actor_id uuid REFERENCES auth.users(id) ON DELETE RESTRICT,
   event_type text NOT NULL,
   event_data jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(event_data) = 'object'),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX IF NOT EXISTS orbit_intake_audit_tenant_created_idx
-  ON private.orbit_intake_audit_events (tenant_id, created_at DESC);
+  ON public.orbit_intake_audit_events (tenant_id, created_at DESC);
 
-ALTER TABLE private.orbit_intake_batches ENABLE ROW LEVEL SECURITY;
-ALTER TABLE private.orbit_intake_batches FORCE ROW LEVEL SECURITY;
-ALTER TABLE private.orbit_intake_staged_rows ENABLE ROW LEVEL SECURITY;
-ALTER TABLE private.orbit_intake_staged_rows FORCE ROW LEVEL SECURITY;
-ALTER TABLE private.orbit_intake_audit_events ENABLE ROW LEVEL SECURITY;
-ALTER TABLE private.orbit_intake_audit_events FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.orbit_intake_batches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orbit_intake_batches FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.orbit_intake_staged_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orbit_intake_staged_rows FORCE ROW LEVEL SECURITY;
+ALTER TABLE public.orbit_intake_audit_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orbit_intake_audit_events FORCE ROW LEVEL SECURITY;
 
-REVOKE ALL ON private.orbit_intake_batches FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON private.orbit_intake_staged_rows FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON private.orbit_intake_audit_events FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON private.orbit_intake_batches TO service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON private.orbit_intake_staged_rows TO service_role;
-GRANT SELECT, INSERT ON private.orbit_intake_audit_events TO service_role;
+REVOKE ALL ON public.orbit_intake_batches FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.orbit_intake_staged_rows FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON public.orbit_intake_audit_events FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.orbit_intake_batches TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.orbit_intake_staged_rows TO service_role;
+GRANT SELECT, INSERT ON public.orbit_intake_audit_events TO service_role;
 
 INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 VALUES (
