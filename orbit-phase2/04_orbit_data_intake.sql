@@ -119,4 +119,86 @@ SET public = false,
 -- No client storage policies are created. Only the server-side Edge Function service role
 -- can read/write quarantine objects. The Edge Function enforces actor/tenant scope itself.
 
+-- Per-source connection credentials are encrypted by Supabase Vault. Plaintext credentials
+-- never enter Orbit application tables, audit events, browser storage, or Git.
+CREATE TABLE IF NOT EXISTS public.orbit_intake_source_credentials (
+  source_id uuid PRIMARY KEY REFERENCES public.orbit_integration_sources(id) ON DELETE CASCADE,
+  tenant_id uuid NOT NULL REFERENCES public.districts(id) ON DELETE RESTRICT,
+  vault_secret_id uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+ALTER TABLE public.orbit_intake_source_credentials ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orbit_intake_source_credentials FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON public.orbit_intake_source_credentials FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.orbit_intake_source_credentials TO service_role;
+
+CREATE OR REPLACE FUNCTION public.orbit_intake_store_source_secret(
+  p_tenant_id uuid, p_source_id uuid, p_secret text
+)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE
+  v_secret_id uuid;
+  v_name text;
+BEGIN
+  IF coalesce(auth.jwt()->>'role','') <> 'service_role' THEN
+    RAISE EXCEPTION 'SERVICE_ROLE_REQUIRED' USING ERRCODE='42501';
+  END IF;
+  IF p_tenant_id IS NULL OR p_source_id IS NULL OR p_secret IS NULL OR length(p_secret) NOT BETWEEN 1 AND 4096 THEN
+    RAISE EXCEPTION 'INVALID_SOURCE_SECRET' USING ERRCODE='22023';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.orbit_integration_sources s
+    WHERE s.id=p_source_id AND s.tenant_id=p_tenant_id
+  ) THEN
+    RAISE EXCEPTION 'SOURCE_NOT_FOUND' USING ERRCODE='42501';
+  END IF;
+  v_name := 'orbit-intake-source-' || p_tenant_id::text || '-' || p_source_id::text;
+  SELECT c.vault_secret_id INTO v_secret_id
+  FROM public.orbit_intake_source_credentials c
+  WHERE c.source_id=p_source_id AND c.tenant_id=p_tenant_id;
+  IF v_secret_id IS NULL THEN
+    v_secret_id := vault.create_secret(p_secret,v_name,'Orbit read-only database source credential',NULL);
+    INSERT INTO public.orbit_intake_source_credentials(source_id,tenant_id,vault_secret_id)
+    VALUES(p_source_id,p_tenant_id,v_secret_id);
+  ELSE
+    PERFORM vault.update_secret(v_secret_id,p_secret,v_name,'Orbit read-only database source credential',NULL);
+    UPDATE public.orbit_intake_source_credentials
+    SET updated_at=clock_timestamp()
+    WHERE source_id=p_source_id AND tenant_id=p_tenant_id;
+  END IF;
+  RETURN v_secret_id;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.orbit_intake_read_source_secret(p_source_id uuid)
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+DECLARE v_secret text;
+BEGIN
+  IF coalesce(auth.jwt()->>'role','') <> 'service_role' THEN
+    RAISE EXCEPTION 'SERVICE_ROLE_REQUIRED' USING ERRCODE='42501';
+  END IF;
+  SELECT d.decrypted_secret INTO v_secret
+  FROM public.orbit_intake_source_credentials c
+  JOIN vault.decrypted_secrets d ON d.id=c.vault_secret_id
+  WHERE c.source_id=p_source_id;
+  IF v_secret IS NULL THEN RAISE EXCEPTION 'SOURCE_SECRET_NOT_FOUND' USING ERRCODE='P0002'; END IF;
+  RETURN v_secret;
+END
+$function$;
+
+REVOKE ALL ON FUNCTION public.orbit_intake_store_source_secret(uuid,uuid,text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.orbit_intake_read_source_secret(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.orbit_intake_store_source_secret(uuid,uuid,text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.orbit_intake_read_source_secret(uuid) TO service_role;
+
 COMMIT;
