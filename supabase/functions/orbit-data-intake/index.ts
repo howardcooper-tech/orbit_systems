@@ -459,6 +459,14 @@ Deno.serve(async (req: Request) => {
           message.includes("STUDENT_COMMIT_PORTAL_NOT_ALLOWED") ? "STUDENT_COMMIT_PORTAL_NOT_ALLOWED" : "STUDENT_COMMIT_FAILED";
         return fail(req, code, 409, "The student batch was not committed. Resolve the school, tenant, or existing-record conflict and retry.");
       }
+      if (batch.source_id && batch.source_watermark) {
+        const { data: source } = await db.from("orbit_integration_sources").select("configuration").eq("id", batch.source_id).eq("tenant_id", actor.tenantId).maybeSingle();
+        const cfg = source && isObject(source.configuration) ? source.configuration : {};
+        await db.from("orbit_integration_sources").update({
+          configuration: { ...cfg, last_sync_watermark: batch.source_watermark, last_staged_batch_id: batchId, last_committed_at: new Date().toISOString() },
+          updated_at: new Date().toISOString(),
+        }).eq("id", batch.source_id).eq("tenant_id", actor.tenantId);
+      }
       return reply(req, { ok: true, batchId, status: "COMMITTED", result: data }, 200);
     }
 
