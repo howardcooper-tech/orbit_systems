@@ -1,0 +1,243 @@
+openapi: 3.1.0
+info:
+  title: Orbit Data Intake API
+  version: 1.0.0
+  description: Shared tenant-scoped intake API for Central, Control, delegated Command, and future Bay clients.
+servers:
+  - url: /intake/v1
+security:
+  - bearerAuth: []
+paths:
+  /batches:
+    post:
+      operationId: createBatch
+      summary: Create a manual file or initial database migration batch
+      x-orbit-capability: intake.upload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode, datasetType, sourceSystem]
+              properties:
+                mode: { type: string, enum: [manual_file, database_migration] }
+                datasetType: { type: string, enum: [students, guardians, employees, dispatch_personnel] }
+                sourceSystem: { type: string, minLength: 1, maxLength: 120 }
+                sourceProfileId: { type: string, format: uuid }
+                idempotencyKey: { type: string, minLength: 16, maxLength: 128 }
+      responses:
+        '201': { description: Batch created in quarantined state }
+        '401': { description: Authentication required }
+        '403': { description: Capability or tenant scope denied }
+        '409': { description: Idempotency conflict }
+  /batches/{batchId}/upload:
+    post:
+      operationId: uploadBatchFile
+      x-orbit-capability: intake.upload
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary, description: CSV or XLSX only; bounded size and content inspection }
+      responses:
+        '202': { description: File quarantined for server-side parsing }
+        '400': { description: Unsupported or invalid file }
+        '403': { description: Capability or tenant scope denied }
+  /batches/{batchId}/parse:
+    post:
+      operationId: parseBatch
+      x-orbit-capability: intake.validate
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202': { description: Parse job accepted }
+        '409': { description: Batch is not in a parseable state }
+  /batches/{batchId}/mapping:
+    put:
+      operationId: saveBatchMapping
+      x-orbit-capability: intake.configure_mapping
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [datasetType, mappingVersion, fields]
+              properties:
+                datasetType: { type: string }
+                mappingVersion: { type: integer, minimum: 1 }
+                fields:
+                  type: object
+                  additionalProperties: { type: string, maxLength: 128 }
+      responses:
+        '200': { description: Mapping saved }
+        '403': { description: Capability or tenant scope denied }
+  /batches/{batchId}/validate:
+    post:
+      operationId: validateBatch
+      x-orbit-capability: intake.validate
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202': { description: Validation and delta calculation accepted }
+        '409': { description: Batch is not ready for validation }
+  /batches/{batchId}:
+    get:
+      operationId: getBatch
+      x-orbit-capability: intake.view
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Batch summary, counts, and sanitized validation report
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [contractVersion, batchId, status, counts]
+                properties:
+                  contractVersion: { type: string, const: '1.0' }
+                  batchId: { type: string, format: uuid }
+                  status: { type: string, enum: [created, quarantined, parsed, mapped, validated, awaiting_review, committed, rejected, cancelled, failed] }
+                  counts:
+                    type: object
+                    properties:
+                      total: { type: integer, minimum: 0 }
+                      creates: { type: integer, minimum: 0 }
+                      updates: { type: integer, minimum: 0 }
+                      unchanged: { type: integer, minimum: 0 }
+                      conflicts: { type: integer, minimum: 0 }
+                      errors: { type: integer, minimum: 0 }
+        '404': { description: Batch not found in caller scope }
+  /batches/{batchId}/commit:
+    post:
+      operationId: commitBatch
+      x-orbit-capability: intake.commit
+      parameters:
+        - in: path
+          name: batchId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm, idempotencyKey]
+              properties:
+                confirm: { type: boolean, const: true }
+                idempotencyKey: { type: string, minLength: 16, maxLength: 128 }
+      responses:
+        '202': { description: Commit accepted for atomic application }
+        '409': { description: Validation expired, conflicts unresolved, or already committed }
+        '403': { description: Commit capability denied }
+  /sources:
+    post:
+      operationId: createSourceProfile
+      x-orbit-capability: intake.manage_sources
+      description: Creates a disabled source profile. Secrets are registered through a server-side secret manager and never accepted in this API payload.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceType, displayName]
+              properties:
+                sourceType: { type: string, enum: [postgresql, mysql, sqlserver, oracle, managed_export] }
+                displayName: { type: string, minLength: 1, maxLength: 120 }
+                secretReference: { type: string, description: Opaque server-side secret identifier only }
+                databaseLabel: { type: string, maxLength: 120 }
+      responses:
+        '201': { description: Disabled source profile created }
+        '403': { description: Capability denied }
+  /sources/{sourceId}/test:
+    post:
+      operationId: testSourceProfile
+      x-orbit-capability: intake.manage_sources
+      parameters:
+        - in: path
+          name: sourceId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202': { description: Server-side bounded connection test accepted }
+        '403': { description: Capability denied }
+  /sources/{sourceId}/migrations:
+    post:
+      operationId: startInitialMigration
+      x-orbit-capability: intake.upload
+      parameters:
+        - in: path
+          name: sourceId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202': { description: Initial read-only extraction accepted }
+        '409': { description: Source is disabled or not verified }
+  /sources/{sourceId}/schedule:
+    put:
+      operationId: configureSyncSchedule
+      x-orbit-capability: intake.manage_schedules
+      parameters:
+        - in: path
+          name: sourceId
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled, cadence]
+              properties:
+                enabled: { type: boolean }
+                cadence: { type: string, enum: [hourly, daily, weekly] }
+                timezone: { type: string, maxLength: 64 }
+      responses:
+        '200': { description: Schedule saved; enabling requires a verified source }
+        '403': { description: Capability denied }
+  /sources/{sourceId}/sync:
+    post:
+      operationId: runSyncNow
+      x-orbit-capability: intake.manage_sources
+      parameters:
+        - in: path
+          name: sourceId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202': { description: Bounded idempotent sync run accepted }
+        '409': { description: Source disabled or another run holds the source lease }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
