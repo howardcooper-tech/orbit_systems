@@ -1,0 +1,44 @@
+# Orbit Data Intake Edge Function
+
+## Routes
+
+All requests require a valid Supabase user JWT. The function independently verifies the user, tenant claim, active staff profile, module role, and (for Control or Command-under-Control) the existing `ROSTER_SYNC_FORCE` contractor permission.
+
+- `GET /batches?portal=CENTRAL|CONTROL|COMMAND&parentPortal=CENTRAL|CONTROL`
+- `POST /batches` — `portalSource`, optional `parentPortal`, `datasetType`, `mode`, optional `sourceId`, optional `idempotencyKey`
+- `POST /batches/{id}/upload?portal=...` — multipart `file`; CSV/XLSX only
+- `POST /batches/{id}/parse?portal=...`
+- `PUT /batches/{id}/mapping?portal=...` — field-to-header map
+- `POST /batches/{id}/validate?portal=...`
+- `POST /batches/{id}/approve?portal=...` — queues the reviewed batch in the existing roster sync request table
+- `GET /batches/{id}?portal=...`
+- `GET /sources?portal=...`
+- `POST /sources` — create and test an allowlisted read-only PostgreSQL source
+- `PUT /sources/{id}/schedule?portal=...` — records a schedule preference; does not enable cron while a worker is not configured
+- `POST /batches/{id}/sync?portal=...` — initial full or watermark-based delta read from the PostgreSQL source into private staging
+
+For Command, pass `parentPortal=CENTRAL` or `parentPortal=CONTROL` on every request. A Control-parented Command request must have an assigned contractor and the existing contractor roster-sync permission.
+
+## Required Edge Function secrets / environment
+
+- Supabase injects `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`.
+- `ORBIT_INTAKE_ALLOWED_ORIGINS`: comma-separated exact web origins permitted by CORS.
+- `ORBIT_INTAKE_DB_HOST_ALLOWLIST`: comma-separated exact PostgreSQL hostnames permitted for outbound source connections.
+
+The PostgreSQL connector requires TLS and a source database role with no superuser, create-role, create-database, replication, bypass-RLS, database-create, schema-create, table INSERT, UPDATE, DELETE, or TRUNCATE privileges. The connector runs reads inside read-only transactions. Connection strings are stored through Supabase Vault; they are never returned or logged.
+
+## Dataset mapping
+
+- Students: `source_student_id`, `full_name`, `school_code`, optional `grade`, `homeroom`, `enrollment_status`.
+- Guardians: `source_person_id`, `email`, `relationship`, `source_student_id`, optional name/phone/authorization/effective dates.
+- Employees / dispatch personnel: `employee_id`, `full_name`, `role`, optional names/email/phone/title/department/school/contractor/employment status.
+
+## Deliberate safety boundary
+
+This service imports source rows into a private-to-client staging surface and creates an auditable approval / roster-sync request. It does **not** create Supabase Auth users, invite users, create guardian/student account bindings, or directly mutate canonical `students`, `student_sis_enrollment`, or `staff_profiles` rows. Those final writes require a separately reviewed canonical reconciliation contract. Grade and homeroom are preserved in normalized staging but have no confirmed canonical destination in the inspected staging schema.
+
+The first implementation supports CSV/XLSX file intake and PostgreSQL read-only source connections. Arbitrary SQL dumps and raw SQLite/Access/database binaries are not executed or restored. Additional source engines can implement the same adapter contract later.
+
+## Resource bounds
+
+10 MiB upload, 5,000 rows, 64 columns, 2,048 characters per cell, 256 XLSX archive entries, 20 MiB expanded archive size, 100:1 compression ratio. XLSX formulas, external links, macros, and unsafe archive paths are rejected. No student data is written to function logs.
