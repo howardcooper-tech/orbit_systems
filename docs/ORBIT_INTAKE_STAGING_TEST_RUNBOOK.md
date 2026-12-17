@@ -17,7 +17,7 @@ Do not put SSNs, full dates of birth, passwords, security answers, government-ID
 - Student roster validation and atomic student commit are implemented.
 - Guardian and employee data can be staged and reviewed, but canonical promotion remains gated on existing invite/Auth identity contracts.
 - Database source connection uses a separate read-only PostgreSQL connector and requires the exact hostname allowlist secret.
-- The GitHub CI workflow runs parser tests; check the PR's Actions tab for the first result.
+- GitHub Actions completed 15 parser/security-mapping tests and 4 XLSX worksheet-selection tests successfully (19 total; latest recorded successful run `50113985775`).
 
 ## Verified Staging preflight — 2026-12-17
 
@@ -34,7 +34,7 @@ The uploaded sample files are multi-tenant. Split them by tenant before creating
 
 Current active staff profile inventory: one Central, one Control, two Command, two Pilot, and one Principal. All seven profile IDs have matching Auth users. All seven profiles currently belong to the Orbit Central Unified tenant; there is no active Central/Control/Command profile under the Duval DEV tenant. Control has a contractor scope; Principal has a school scope. This is enough to identify existing synthetic identities, but it is not yet a two-tenant Central/Control E2E test matrix.
 
-No intake batches, staged rows, audit events, or quarantine objects were present during the read-only preflight. No test records were uploaded or committed. Passwords and live JWTs were not accessed.
+After reference fixture provisioning, verification confirmed the two tenant scopes and the three required school codes (`DEV-001`, `SCH-CEN-01`, `SCH-STJ-01`), plus active Duval contractor references (`CON-ALPHA-01`, `CON-BETA-02`). Active staff profile count remains seven. Intake batch, staged-row, and audit-event counts remain zero; no test records were uploaded or committed. Passwords and live JWTs were not accessed.
 
 **E2E status: reference mapping is complete; authenticated app/API sessions remain the blocker.** The Edge Function invocation tool is not available in the connected Supabase actions, so a valid user session must be used through the app/API test client. Do not substitute the service-role key or SQL editor for a real user JWT; that would not test the intended authorization boundary.
 
