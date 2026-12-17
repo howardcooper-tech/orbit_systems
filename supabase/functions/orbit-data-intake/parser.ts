@@ -45,8 +45,13 @@ export function rowsToObjects(rows: string[][]) {
     if (values.length > MAX_COLUMNS) throw new Error("COLUMN_LIMIT_EXCEEDED");
     const raw: Record<string, string> = {};
     let restrictedDataDetected = false;
+    let tenantPartitionDetected = false;
     headers.forEach((h, index) => {
       const value = (values[index] ?? "").trim();
+      if (headerKey(h) === "tenantcode") {
+        if (value) tenantPartitionDetected = true;
+        return;
+      }
       if (isRestrictedHeader(h)) {
         if (value) restrictedDataDetected = true;
         return;
@@ -55,7 +60,8 @@ export function rowsToObjects(rows: string[][]) {
     });
     if (Object.values(raw).some((v) => /^[=+@]/.test(v.trimStart()))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
     if (restrictedDataDetected) raw._orbit_restricted_data_detected = "true";
-    return { rowNumber: i + 2, raw, restrictedDataDetected };
+    if (tenantPartitionDetected) raw._orbit_tenant_partition_detected = "true";
+    return { rowNumber: i + 2, raw, restrictedDataDetected, tenantPartitionDetected };
   });
 }
 
@@ -73,11 +79,12 @@ const aliases: Record<string, Record<string, string[]>> = {
     full_name: ["fullname", "employeename", "staffname", "name"],
     first_name: ["firstname", "givenname"],
     last_name: ["lastname", "surname", "familyname"],
-    role: ["role", "orbitsystemrole", "portalrole", "jobrole"],
-    title: ["title", "jobtitle", "position"],
+    role: ["role", "orbitsystemrole", "orbitportalrole", "portalrole", "jobrole"],
+    title: ["title", "jobtitle", "roletitle", "position"],
     department: ["department", "division"],
-    school_code: ["schoolcode", "schoolid", "school"],
-    contractor_code: ["contractorcode", "vendorcode", "providerid"],
+    contractor_code: ["contractorcode", "contractorid", "vendorcode", "providerid"],
+    email: ["email", "emailaddress", "workemail", "workemailaddress"],
+    phone: ["phone", "phonenumber", "mobile", "workphone"],
     employment_status: ["employmentstatus", "status", "employeestatus"],
   },
   DISPATCH_PERSONNEL: {
@@ -85,11 +92,12 @@ const aliases: Record<string, Record<string, string[]>> = {
     full_name: ["fullname", "employeename", "staffname", "name"],
     first_name: ["firstname", "givenname"],
     last_name: ["lastname", "surname", "familyname"],
-    role: ["role", "orbitsystemrole", "portalrole", "jobrole"],
-    title: ["title", "jobtitle", "position"],
+    role: ["role", "orbitsystemrole", "orbitportalrole", "portalrole", "jobrole"],
+    title: ["title", "jobtitle", "roletitle", "position"],
     department: ["department", "division"],
-    school_code: ["schoolcode", "schoolid", "school"],
-    contractor_code: ["contractorcode", "vendorcode", "providerid"],
+    contractor_code: ["contractorcode", "contractorid", "vendorcode", "providerid"],
+    email: ["email", "emailaddress", "workemail", "workemailaddress"],
+    phone: ["phone", "phonenumber", "mobile", "workphone"],
     employment_status: ["employmentstatus", "status", "employeestatus"],
   },
   GUARDIANS: {
@@ -134,6 +142,9 @@ export function normalizeRow(raw: Record<string, string>, mapping: Record<string
   const out: Record<string, string> = {};
   for (const [field, header] of Object.entries(mapping)) {
     if (typeof header === "string" && Object.hasOwn(raw, header)) out[field] = raw[header];
+  }
+  if (!out.full_name && (out.first_name || out.last_name)) {
+    out.full_name = [out.first_name, out.last_name].filter(Boolean).join(" ").trim();
   }
   return out;
 }
