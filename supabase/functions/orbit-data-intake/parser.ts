@@ -2,7 +2,7 @@ export const MAX_ROWS = 5000;
 export const MAX_COLUMNS = 64;
 export const MAX_CELL = 2048;
 
-const RESTRICTED_HEADER = /(?:^|[_\s-])(ssn|social.?security|dob|birth.?date|date.?of.?birth|medical|allerg|diagnos|health|disabilit|iep|504|custody|court.?order|restricted.?adult|adult.?release|pickup.?restriction|authorized.?pickup|password|passcode|token|secret|government.?id|license.?number)(?:$|[_\s-])/i;
+const RESTRICTED_HEADER = /(?:^|[_\s-])(ssn|social.?security|dob|birth.?date|date.?of.?birth|medical|allerg|diagnos|health|disabilit|iep|504|custody|court.?order|restricted.?adult|adult.?release|pickup.?restriction|authorized.?pickup|password|passcode|token|secret|government.?id|license|cdl|endorsement|background.?check|current.?age|qa.?test.?notes|assigned.?bus|supervisor.?employee|is.?also.?guardian)(?:$|[_\s-])/i;
 
 function headerKey(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -96,6 +96,7 @@ const aliases: Record<string, Record<string, string[]>> = {
     role: ["role", "orbitsystemrole", "orbitportalrole", "portalrole", "jobrole"],
     title: ["title", "jobtitle", "roletitle", "position"],
     department: ["department", "division"],
+    school_code: ["schoolcode", "school"],
     contractor_code: ["contractorcode", "contractorid", "vendorcode", "providerid"],
     email: ["email", "emailaddress", "workemail", "workemailaddress"],
     phone: ["phone", "phonenumber", "mobile", "workphone"],
