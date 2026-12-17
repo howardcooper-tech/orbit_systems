@@ -4,8 +4,18 @@ export const MAX_ROWS = 5000;
 export const MAX_COLUMNS = 64;
 export const MAX_CELL = 2048;
 
+const RESTRICTED_HEADER = /(?:^|[_\\s-])(ssn|social.?security|dob|birth.?date|date.?of.?birth|medical|allerg|diagnos|health|disabilit|iep|504|custody|court.?order|restricted.?adult|adult.?release|pickup.?restriction|authorized.?pickup|password|passcode|token|secret|government.?id|license.?number)(?:$|[_\\s-])/i;
+
+function headerKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+export function isRestrictedHeader(header: string) {
+  return RESTRICTED_HEADER.test(header) || /^(ssn|dob|medical|allergy|custody|password|token|secret)/i.test(headerKey(header));
+}
+
 export function parseCsv(input: string): string[][] {
-  input = input.replace(/^\uFEFF/, "");
+  input = input.replace(/^\\uFEFF/, "");
   const rows: string[][] = [];
   let row: string[] = [], cell = "", quoted = false;
   for (let i = 0; i < input.length; i++) {
@@ -16,14 +26,14 @@ export function parseCsv(input: string): string[][] {
       else cell += ch;
     } else if (ch === '"' && cell.length === 0) quoted = true;
     else if (ch === ",") { row.push(cell); cell = ""; }
-    else if (ch === "\n") { row.push(cell.replace(/\r$/, "")); rows.push(row); row = []; cell = ""; }
+    else if (ch === "\\n") { row.push(cell.replace(/\\r$/, "")); rows.push(row); row = []; cell = ""; }
     else cell += ch;
     if (cell.length > MAX_CELL) throw new Error("CELL_TOO_LARGE");
   }
   if (quoted) throw new Error("MALFORMED_CSV");
-  if (cell.length || row.length) { row.push(cell.replace(/\r$/, "")); rows.push(row); }
+  if (cell.length || row.length) { row.push(cell.replace(/\\r$/, "")); rows.push(row); }
   const nonEmpty = rows.filter((r) => r.some((v) => v.trim() !== ""));
-  if (nonEmpty.some((r) => r.some((v) => /^(?:[=+@]|-(?!\d))/.test(v.trimStart())))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
+  if (nonEmpty.some((r) => r.some((v) => /^(?:[=+@]|-(?!\\d))/.test(v.trimStart())))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
   return nonEmpty;
 }
 
@@ -49,7 +59,7 @@ function assertSafeXlsxArchive(bytes: Uint8Array) {
     const extraLength = view.getUint16(cursor + 30, true);
     const commentLength = view.getUint16(cursor + 32, true);
     const name = new TextDecoder().decode(bytes.slice(cursor + 46, cursor + 46 + nameLength));
-    if (name.includes("../") || name.startsWith("/") || /vbaProject\.bin|externalLinks/i.test(name)) throw new Error("UNSAFE_XLSX_ENTRY");
+    if (name.includes("../") || name.startsWith("/") || /vbaProject\\.bin|externalLinks/i.test(name)) throw new Error("UNSAFE_XLSX_ENTRY");
     if (compressed === 0 && uncompressed > 0 || compressed > 0 && uncompressed / compressed > 100) throw new Error("XLSX_ARCHIVE_RATIO_EXCEEDED");
     inflated += uncompressed;
     if (inflated > 20 * 1024 * 1024) throw new Error("XLSX_ARCHIVE_LIMIT_EXCEEDED");
@@ -58,12 +68,22 @@ function assertSafeXlsxArchive(bytes: Uint8Array) {
   if (cursor > centralOffset + centralSize) throw new Error("INVALID_XLSX_ARCHIVE");
 }
 
-export async function parseWorkbook(bytes: Uint8Array): Promise<string[][]> {
+export async function workbookSheetNames(bytes: Uint8Array): Promise<string[]> {
   assertSafeXlsxArchive(bytes);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(bytes);
-  const sheet = workbook.worksheets[0];
-  if (!sheet) throw new Error("EMPTY_WORKBOOK");
+  return workbook.worksheets.filter((sheet) => sheet.rowCount > 0).map((sheet) => sheet.name);
+}
+
+export async function parseWorkbook(bytes: Uint8Array, sheetName?: string): Promise<string[][]> {
+  assertSafeXlsxArchive(bytes);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(bytes);
+  const sheets = workbook.worksheets.filter((sheet) => sheet.rowCount > 0);
+  if (!sheets.length) throw new Error("EMPTY_WORKBOOK");
+  if (!sheetName && sheets.length > 1) throw new Error("SHEET_SELECTION_REQUIRED");
+  const sheet = sheetName ? workbook.getWorksheet(sheetName) : sheets[0];
+  if (!sheet || sheet.rowCount === 0) throw new Error("WORKSHEET_NOT_FOUND");
   if (sheet.rowCount > MAX_ROWS + 1 || sheet.columnCount > MAX_COLUMNS) throw new Error("FILE_LIMIT_EXCEEDED");
   const rows: string[][] = [];
   sheet.eachRow({ includeEmpty: false }, (r) => {
@@ -90,10 +110,76 @@ export function rowsToObjects(rows: string[][]) {
   return rows.slice(1).map((values, i) => {
     if (values.length > MAX_COLUMNS) throw new Error("COLUMN_LIMIT_EXCEEDED");
     const raw: Record<string, string> = {};
-    headers.forEach((h, index) => { raw[h] = (values[index] ?? "").trim(); });
+    let restrictedDataDetected = false;
+    headers.forEach((h, index) => {
+      const value = (values[index] ?? "").trim();
+      if (isRestrictedHeader(h)) {
+        if (value) restrictedDataDetected = true;
+        return;
+      }
+      raw[h] = value;
+    });
     if (Object.values(raw).some((v) => /^[=+@]/.test(v.trimStart()))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
-    return { rowNumber: i + 2, raw };
+    if (restrictedDataDetected) raw._orbit_restricted_data_detected = "true";
+    return { rowNumber: i + 2, raw, restrictedDataDetected };
   });
+}
+
+const aliases: Record<string, Record<string, string[]>> = {
+  STUDENTS: {
+    source_student_id: ["studentid", "studentnumber", "sisid", "localstudentid", "sourceid"],
+    full_name: ["fullname", "studentname", "name", "legalname"],
+    school_code: ["schoolcode", "schoolid", "schoolnumber", "school"],
+    grade: ["grade", "gradelevel", "currentgrade"],
+    homeroom: ["homeroom", "homeroomteacher", "classroom"],
+    enrollment_status: ["enrollmentstatus", "status", "studentstatus"],
+  },
+  EMPLOYEES: {
+    employee_id: ["employeeid", "employeenumber", "staffid", "hrid", "personnelid"],
+    full_name: ["fullname", "employeename", "staffname", "name"],
+    first_name: ["firstname", "givenname"],
+    last_name: ["lastname", "surname", "familyname"],
+    role: ["role", "orbitsystemrole", "portalrole", "jobrole"],
+    title: ["title", "jobtitle", "position"],
+    department: ["department", "division"],
+    school_code: ["schoolcode", "schoolid", "school"],
+    contractor_code: ["contractorcode", "vendorcode", "providerid"],
+    employment_status: ["employmentstatus", "status", "employeestatus"],
+  },
+  DISPATCH_PERSONNEL: {
+    employee_id: ["employeeid", "employeenumber", "staffid", "hrid", "personnelid"],
+    full_name: ["fullname", "employeename", "staffname", "name"],
+    first_name: ["firstname", "givenname"],
+    last_name: ["lastname", "surname", "familyname"],
+    role: ["role", "orbitsystemrole", "portalrole", "jobrole"],
+    title: ["title", "jobtitle", "position"],
+    department: ["department", "division"],
+    school_code: ["schoolcode", "schoolid", "school"],
+    contractor_code: ["contractorcode", "vendorcode", "providerid"],
+    employment_status: ["employmentstatus", "status", "employeestatus"],
+  },
+  GUARDIANS: {
+    source_person_id: ["personid", "guardianid", "contactid", "sourcepersonid"],
+    full_name: ["fullname", "guardianname", "contactname", "name"],
+    email: ["email", "emailaddress", "guardianemail"],
+    phone: ["phone", "phonenumber", "mobile", "guardianphone"],
+    relationship: ["relationship", "relationshiptostudent", "relation"],
+    source_student_id: ["studentid", "studentnumber", "sisid", "sourceStudentId".toLowerCase()],
+    authorization_status: ["authorizationstatus", "status"],
+    effective_from: ["effectivefrom", "startdate"],
+    effective_until: ["effectiveuntil", "enddate"],
+  },
+};
+
+export function suggestMapping(dataset: string, headers: string[]) {
+  const profile = aliases[dataset] ?? {};
+  const normalizedHeaders = new Map(headers.map((header) => [headerKey(header), header]));
+  const suggestions: Record<string, string> = {};
+  for (const [field, candidates] of Object.entries(profile)) {
+    const match = candidates.map((candidate) => normalizedHeaders.get(candidate)).find(Boolean);
+    if (match) suggestions[field] = match;
+  }
+  return suggestions;
 }
 
 export const allowedByDataset: Record<string, string[]> = {
