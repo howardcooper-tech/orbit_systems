@@ -2,7 +2,7 @@ export const MAX_ROWS = 5000;
 export const MAX_COLUMNS = 64;
 export const MAX_CELL = 2048;
 
-const RESTRICTED_HEADER = /(?:^|[_\s-])(ssn|social.?security|dob|birth.?date|date.?of.?birth|medical|allerg|diagnos|health|disabilit|iep|504|custody|court.?order|restricted.?adult|adult.?release|pickup.?restriction|authorized.?pickup|password|passcode|token|secret|government.?id|license|cdl|endorsement|background.?check|current.?age|qa.?test.?notes|assigned.?bus|supervisor.?employee|is.?also.?guardian)(?:$|[_\s-])/i;
+const RESTRICTED_HEADER = /(?:^|[_\s-])(ssn|social.?security|dob|birth.?date|date.?of.?birth|medical|allerg|diagnos|health|disabilit|iep|504|custody|court.?order|restricted.?adult|adult.?release|pickup.?restriction|authorized.?pickup|password|passcode|token|secret|government.?id|restricted.?data|license|cdl|endorsement|background.?check|current.?age|qa.?test.?notes|assigned.?bus|supervisor.?employee|is.?also.?guardian)(?:$|[_\s-])/i;
 
 function headerKey(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -48,12 +48,17 @@ export function rowsToObjects(rows: string[][]) {
     let tenantPartitionDetected = false;
     headers.forEach((h, index) => {
       const value = (values[index] ?? "").trim();
-      if (headerKey(h) === "tenantcode") {
+      const key = headerKey(h);
+      if (key === "tenantcode") {
         if (value) tenantPartitionDetected = true;
         return;
       }
+      if (key === "restricteddatapresent") {
+        if (["true", "1", "yes", "y"].includes(value.toLowerCase())) restrictedDataDetected = true;
+        return;
+      }
       if (isRestrictedHeader(h)) {
-        if (value) restrictedDataDetected = true;
+        if (value && !["false", "0", "no", "none", "n/a", "na"].includes(value.toLowerCase())) restrictedDataDetected = true;
         return;
       }
       raw[h] = value;
