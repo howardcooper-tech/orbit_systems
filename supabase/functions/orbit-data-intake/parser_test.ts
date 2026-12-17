@@ -66,3 +66,38 @@ Deno.test("HR worksheet headers receive suggestions but not automatic mappings",
     employment_status: "Employment Status",
   });
 });
+
+Deno.test("mixed-tenant exports are marked for mandatory tenant splitting", () => {
+  const rows = rowsToObjects([["Employee ID", "Tenant Code"], ["E-1", "DUVAL-SIM"]]);
+  assertEquals(rows[0].raw, { "Employee ID": "E-1", _orbit_tenant_partition_detected: "true" });
+  assertEquals(rows[0].tenantPartitionDetected, true);
+});
+
+Deno.test("Orbit HR workbook headers map without turning source roles into access grants", () => {
+  const mapping = suggestMapping("EMPLOYEES", [
+    "employee_id", "first_name", "last_name", "role_title", "orbit_portal_role",
+    "work_email", "phone_number", "employment_status", "contractor_id", "school_code",
+  ]);
+  assertEquals(mapping, {
+    employee_id: "employee_id",
+    first_name: "first_name",
+    last_name: "last_name",
+    role: "orbit_portal_role",
+    title: "role_title",
+    department: undefined,
+    school_code: "school_code",
+    contractor_code: "contractor_id",
+    email: "work_email",
+    phone: "phone_number",
+    employment_status: "employment_status",
+  });
+});
+
+Deno.test("employee full name is derived from mapped first and last names", () => {
+  const mapping = suggestMapping("EMPLOYEES", ["first_name", "last_name"]);
+  assertEquals(normalizeRow({ first_name: "Ada", last_name: "Lovelace" }, mapping), {
+    first_name: "Ada",
+    last_name: "Lovelace",
+    full_name: "Ada Lovelace",
+  });
+});
