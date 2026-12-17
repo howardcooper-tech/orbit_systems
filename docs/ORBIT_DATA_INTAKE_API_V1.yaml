@@ -67,9 +67,17 @@ paths:
         - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
         - { in: query, name: portal, required: true, schema: { type: string } }
         - { in: query, name: parentPortal, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sheetName: { type: string, maxLength: 128, description: Exact worksheet name for XLSX. Required when the workbook contains multiple non-empty worksheets. }
       responses:
-        '202': { description: Server-side parse and private staging accepted }
-        '409': { description: Batch state invalid }
+        '202': { description: Server-side parse and private staging accepted; response includes safe mapping suggestions and restricted-row count }
+        '409': { description: Batch state invalid or worksheet selection required; worksheet names are returned for selection }
   /batches/{batchId}/mapping:
     put:
       operationId: saveIntakeMapping
