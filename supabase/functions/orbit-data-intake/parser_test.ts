@@ -27,8 +27,10 @@ Deno.test("header validation rejects duplicate and blank headers", () => {
 });
 
 Deno.test("student and guardian datasets require stable external identifiers", () => {
-  assertEquals(requiredByDataset.STUDENTS, ["source_student_id", "full_name", "school_code"]);
+  assertEquals(requiredByDataset.STUDENTS, ["source_student_id", "full_name", "school_code", "enrollment_status"]);
   assertEquals(requiredByDataset.GUARDIANS, ["source_person_id", "email", "relationship", "source_student_id"]);
+  assertEquals(requiredByDataset.EMPLOYEES, ["employee_id", "full_name", "role", "employment_status"]);
+  assertEquals(requiredByDataset.DISPATCH_PERSONNEL, ["employee_id", "full_name", "role", "employment_status"]);
 });
 
 Deno.test("parser rejects formula injection in CSV cells", () => {
