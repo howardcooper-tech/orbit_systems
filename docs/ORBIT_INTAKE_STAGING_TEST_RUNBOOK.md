@@ -21,17 +21,22 @@ Do not put SSNs, full dates of birth, passwords, security answers, government-ID
 
 ## Verified Staging preflight — 2026-12-17
 
-The current Staging database has two district/tenant records:
-- `11111111-1111-1111-1111-111111111111`: **Duval County Public Schools (DEV)**, with school code `DEV-001` and active contractor code `DEVBUS`.
-- `81d25f6a-c459-5b6b-bc83-8e29e5847d50`: **Orbit Central Unified School District**, with school code `SCH-101` and active contractor code `SIM-TRANS`.
+The user approved the following Staging-only mapping and reference fixtures were provisioned on 2026-12-17:
+- `DUVAL-SIM` maps to the existing Duval DEV district/tenant `11111111-1111-1111-1111-111111111111` (**Duval County Public Schools (DEV)**).
+- `STJOHNS-SIM` maps to a new isolated synthetic district/tenant `9a7c5d31-5b20-4c8e-9f13-6d2a8b4e7101` (**St. Johns County Synthetic Test District**).
+- `SCH-CEN-01` exists under the Duval DEV tenant; `SCH-STJ-01` exists under the synthetic St. Johns tenant.
+- `CON-ALPHA-01` and `CON-BETA-02` exist as active synthetic contractor references under Duval DEV. Existing `DEV-001`, `DEVBUS`, and the Orbit Central Unified / `SCH-101` / `SIM-TRANS` references were preserved.
+- The idempotent SQL is committed at `orbit-phase2/09_orbit_intake_staging_tenant_fixtures.sql` and applied to **Staging only**.
 
-The supplied review package uses tenant labels `DUVAL-SIM` / `STJOHNS-SIM`, school codes `SCH-CEN-01` / `SCH-STJ-01`, and contractor codes `CON-ALPHA-01` / `CON-BETA-02`. These do not match the current Staging reference records. Do not rewrite the files to force a match or insert guessed reference rows. Confirm the intended mapping of the two sample tenant labels to the two existing Staging tenant IDs—or provision a clearly named St. Johns synthetic tenant with its full trusted authorization setup—before upload.
+These are organizational reference fixtures only. No Auth users, staff profiles, memberships, role grants, Bay entitlements, student rows, guardian rows, family bindings, intake batches, or quarantine objects were created. Do not treat the new St. Johns tenant as authorized for app access until its identities are provisioned through the trusted signup/membership flow.
+
+The uploaded sample files are multi-tenant. Split them by tenant before creating intake batches: process the 22 DUVAL-SIM students and 21 DUVAL-SIM employees against the Duval DEV scope; process the 2 STJOHNS-SIM students and 4 STJOHNS-SIM employees against the synthetic St. Johns scope. Remove the `tenant_code` partition column from each tenant-specific upload after selecting the tenant in the authenticated intake context; do not combine tenants in one batch. The sample's contractor rows map only to the Duval synthetic contractor references.
 
 Current active staff profile inventory: one Central, one Control, two Command, two Pilot, and one Principal. All seven profile IDs have matching Auth users. All seven profiles currently belong to the Orbit Central Unified tenant; there is no active Central/Control/Command profile under the Duval DEV tenant. Control has a contractor scope; Principal has a school scope. This is enough to identify existing synthetic identities, but it is not yet a two-tenant Central/Control E2E test matrix.
 
 No intake batches, staged rows, audit events, or quarantine objects were present during the read-only preflight. No test records were uploaded or committed. Passwords and live JWTs were not accessed.
 
-**E2E status: BLOCKED pending explicit tenant/reference mapping and an authorized login session for the synthetic staff accounts.** The Edge Function invocation tool is not available in the connected Supabase actions, so a valid user session must be used through the app/API test client. Do not substitute the service-role key or SQL editor for a real user JWT; that would not test the intended authorization boundary.
+**E2E status: reference mapping is complete; authenticated app/API sessions remain the blocker.** The Edge Function invocation tool is not available in the connected Supabase actions, so a valid user session must be used through the app/API test client. Do not substitute the service-role key or SQL editor for a real user JWT; that would not test the intended authorization boundary.
 
 ## Host allowlist: only needed for database-source sync
 
