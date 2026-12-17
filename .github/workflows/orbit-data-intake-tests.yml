@@ -29,4 +29,4 @@ jobs:
           deno-version: v2.x
       - name: Run parser tests
         working-directory: supabase/functions/orbit-data-intake
-        run: deno test --no-check --allow-env parser_test.ts
+        run: deno test --no-check parser_test.ts
