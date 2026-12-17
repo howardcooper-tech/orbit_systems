@@ -16,3 +16,6 @@ major_version = 17
 
 [db.migrations]
 # Phase SQL lives in orbit-phase1/2/3; optional copies go in ./migrations/
+
+[functions.orbit-data-intake]
+verify_jwt = true
