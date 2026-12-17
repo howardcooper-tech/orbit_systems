@@ -7,7 +7,7 @@ All requests require a valid Supabase user JWT. The function independently verif
 - `GET /batches?portal=CENTRAL|CONTROL|COMMAND&parentPortal=CENTRAL|CONTROL`
 - `POST /batches` — `portalSource`, optional `parentPortal`, `datasetType`, `mode`, optional `sourceId`, optional `idempotencyKey`
 - `POST /batches/{id}/upload?portal=...` — multipart `file`; CSV/XLSX only
-- `POST /batches/{id}/parse?portal=...`
+- `POST /batches/{id}/parse?portal=...` — for multi-sheet XLSX, pass JSON `{ "sheetName": "Employee_Intake" }`; if omitted, the API returns available worksheet names and requires an explicit selection.
 - `PUT /batches/{id}/mapping?portal=...` — field-to-header map
 - `POST /batches/{id}/validate?portal=...`
 - `POST /batches/{id}/commit?portal=...` — atomically commits a validated Central/Command student roster into canonical SIS enrollment and student records.
@@ -30,11 +30,12 @@ The PostgreSQL connector requires TLS and a source database role with no superus
 
 ## Dataset mapping
 
-- Students: `source_student_id`, `full_name`, `school_code`, optional `grade`, `homeroom`, `enrollment_status`.
+- Students: `source_student_id`, `full_name`, `school_code`, and required `enrollment_status`; optional `grade`, `homeroom`.
+- Employees / dispatch personnel: `employee_id`, `full_name`, `role`, and required `employment_status`; optional names/email/phone/title/department/school/contractor.
 - Guardians: `source_person_id`, `email`, `relationship`, `source_student_id`, optional name/phone/authorization/effective dates.
-- Employees / dispatch personnel: `employee_id`, `full_name`, `role`, optional names/email/phone/title/department/school/contractor/employment status.
 
-## Deliberate safety boundary
+
+## Worksheet, mapping, and restricted-data handling\n\nXLSX workbooks with multiple non-empty worksheets require an explicit worksheet name; the parser never silently chooses a dashboard or summary tab. Header-based mapping suggestions are returned as suggestions only and must be reviewed and saved by an authorized operator. Populated SSN/DOB/government-ID, password/token, medical/allergy, custody, restricted-adult, and pickup-restriction columns are excluded from staged payloads. The affected rows receive a blocking restricted-data validation issue; the original quarantined upload is purged after successful parsing. If purge fails, the batch is not advanced for approval.\n\nStudent enrollment status must be ACTIVE for the existing atomic commit. PENDING_VERIFY, WITHDRAWN, and unknown statuses are held for separate reconciliation. Employee rows require explicit employment status; non-ACTIVE rows are held. Source role labels are descriptive only and never grant Orbit app roles or permissions.\n\n## Deliberate safety boundary
 
 This service imports source rows into a private-to-client staging surface. Validated student batches can be atomically committed into canonical `student_sis_enrollment` and `students` rows through a narrowly granted service-role function. Guardian and employee batches are approved into the existing roster-sync queue pending their identity/linking contract. The service does **not** create Supabase Auth users, invite users, or create guardian/student account bindings; it does not create staff_profiles without an authenticated employee identity. Those final writes require a separately reviewed canonical reconciliation contract. Grade and homeroom are preserved in normalized staging but have no confirmed canonical destination in the inspected staging schema.
 
