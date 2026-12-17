@@ -1,6 +1,7 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import { MAX_COLUMNS, parseCsv, parseWorkbook, workbookSheetNames, rowsToObjects, requiredByDataset, allowedByDataset, normalizeRow, suggestMapping } from "./parser.ts";
+import { MAX_COLUMNS, parseCsv, rowsToObjects, requiredByDataset, allowedByDataset, normalizeRow, suggestMapping } from "./parser.ts";
+import { parseWorkbook, workbookSheetNames } from "./xlsx.ts";
 import { inspectPostgresSource, readPostgresRows } from "./connector.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
