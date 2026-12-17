@@ -2,7 +2,7 @@ import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.14";
 import { parseCsv, rowsToObjects, normalizeRow, requiredByDataset, suggestMapping } from "./parser.ts";
 
 Deno.test("CSV parser handles quoted commas and escaped quotes", () => {
-  const matrix = parseCsv('student_id,name,note\\r\\nS-1,"Cooper, Jaixde","said ""hello"""\\r\\n');
+  const matrix = parseCsv('student_id,name,note\r\nS-1,"Cooper, Jaixde","said ""hello"""\r\n');
   assertEquals(matrix, [
     ["student_id", "name", "note"],
     ["S-1", "Cooper, Jaixde", 'said "hello"'],
@@ -10,7 +10,7 @@ Deno.test("CSV parser handles quoted commas and escaped quotes", () => {
 });
 
 Deno.test("CSV parser rejects unterminated quoted cells", () => {
-  assertThrows(() => parseCsv('id,name\\n1,"broken'));
+  assertThrows(() => parseCsv('id,name\n1,"broken'));
 });
 
 Deno.test("row normalization uses explicit field mapping only", () => {
@@ -32,11 +32,11 @@ Deno.test("student and guardian datasets require stable external identifiers", (
 });
 
 Deno.test("parser rejects formula injection in CSV cells", () => {
-  assertThrows(() => parseCsv("name\\n=HYPERLINK(1)"));
+  assertThrows(() => parseCsv("name\n=HYPERLINK(1)"));
 });
 
 Deno.test("parser enforces cell length bounds", () => {
-  assertThrows(() => parseCsv("name\\n" + "x".repeat(2049)));
+  assertThrows(() => parseCsv("name\n" + "x".repeat(2049)));
 });
 
 Deno.test("restricted identity and safety columns are removed from staged payloads", () => {
