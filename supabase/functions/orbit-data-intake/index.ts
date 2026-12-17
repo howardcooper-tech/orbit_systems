@@ -422,12 +422,20 @@ Deno.serve(async (req: Request) => {
       if (error || !staged) return fail(req, "STAGING_READ_FAILED", 500, "Staged rows could not be read.");
       const required = requiredByDataset[batch.dataset_type as Dataset];
       const schoolCodes = new Set<string>();
-      if (batch.dataset_type === "STUDENTS") {
+      if (["STUDENTS", "EMPLOYEES", "DISPATCH_PERSONNEL"].includes(batch.dataset_type)) {
         let schoolQuery = db.from("schools").select("school_code,id").eq("district_id", actor.tenantId).eq("tenant_id", actor.tenantId);
         if (batch.scope_type === "SCHOOL") schoolQuery = schoolQuery.eq("id", batch.scope_id);
         const { data: schools, error: schoolError } = await schoolQuery;
         if (schoolError) return fail(req, "SCHOOL_SCOPE_LOOKUP_FAILED", 500, "School scope could not be verified.");
         for (const school of schools ?? []) schoolCodes.add(String(school.school_code));
+      }
+      const contractorCodes = new Set<string>();
+      if (["EMPLOYEES", "DISPATCH_PERSONNEL"].includes(batch.dataset_type)) {
+        let contractorQuery = db.from("contractors").select("carrier_code,id").eq("tenant_id", actor.tenantId).eq("is_active", true);
+        if (batch.scope_type === "CONTRACTOR") contractorQuery = contractorQuery.eq("id", batch.scope_id);
+        const { data: contractors, error: contractorError } = await contractorQuery;
+        if (contractorError) return fail(req, "CONTRACTOR_SCOPE_LOOKUP_FAILED", 500, "Contractor scope could not be verified.");
+        for (const contractor of contractors ?? []) if (contractor.carrier_code) contractorCodes.add(String(contractor.carrier_code).trim().toLowerCase());
       }
       const seen = new Set<string>();
       let valid = 0, invalid = 0, duplicates = 0;
@@ -438,6 +446,9 @@ Deno.serve(async (req: Request) => {
         const rawPayload = row.raw_payload as Record<string,string>;
         if (rawPayload._orbit_restricted_data_detected === "true") {
           issues.push({ field: "restricted_data", code: "RESTRICTED_DATA_REQUIRES_SECURE_REVIEW" });
+        }
+        if (rawPayload._orbit_tenant_partition_detected === "true") {
+          issues.push({ field: "tenant_code", code: "TENANT_PARTITION_REQUIRED" });
         }
         for (const field of required) if (!normalized[field]?.trim()) issues.push({ field, code: "REQUIRED_FIELD_MISSING" });
         if (batch.dataset_type === "STUDENTS") {
@@ -456,8 +467,16 @@ Deno.serve(async (req: Request) => {
             issues.push({ field: "employment_status", code: "EMPLOYMENT_STATUS_REQUIRES_IDENTITY_RECONCILIATION" });
           }
         }
-        if (batch.dataset_type === "STUDENTS" && normalized.school_code && !schoolCodes.has(normalized.school_code)) {
+        if (normalized.school_code && !schoolCodes.has(normalized.school_code)) {
           issues.push({ field: "school_code", code: "SCHOOL_CODE_OUTSIDE_TENANT_OR_SCOPE" });
+        }
+        if (["EMPLOYEES", "DISPATCH_PERSONNEL"].includes(batch.dataset_type)) {
+          const contractorCode = (normalized.contractor_code ?? "").trim().toLowerCase();
+          if (batch.scope_type === "CONTRACTOR" && !contractorCode) {
+            issues.push({ field: "contractor_code", code: "CONTRACTOR_CODE_REQUIRED" });
+          } else if (contractorCode && !contractorCodes.has(contractorCode)) {
+            issues.push({ field: "contractor_code", code: "CONTRACTOR_CODE_OUTSIDE_TENANT_OR_SCOPE" });
+          }
         }
         const keyField = batch.dataset_type === "STUDENTS" ? "source_student_id" : batch.dataset_type === "GUARDIANS" ? "source_person_id" : "employee_id";
         const key = normalized[keyField]?.trim().toLowerCase() ?? "";
