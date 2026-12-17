@@ -84,7 +84,6 @@ Deno.test("Orbit HR workbook headers map without turning source roles into acces
     last_name: "last_name",
     role: "orbit_portal_role",
     title: "role_title",
-    department: undefined,
     school_code: "school_code",
     contractor_code: "contractor_id",
     email: "work_email",
