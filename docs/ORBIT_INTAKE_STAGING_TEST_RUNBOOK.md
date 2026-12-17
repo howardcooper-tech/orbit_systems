@@ -19,6 +19,20 @@ Do not put SSNs, full dates of birth, passwords, security answers, government-ID
 - Database source connection uses a separate read-only PostgreSQL connector and requires the exact hostname allowlist secret.
 - The GitHub CI workflow runs parser tests; check the PR's Actions tab for the first result.
 
+## Verified Staging preflight — 2026-12-17
+
+The current Staging database has two district/tenant records:
+- `11111111-1111-1111-1111-111111111111`: **Duval County Public Schools (DEV)**, with school code `DEV-001` and active contractor code `DEVBUS`.
+- `81d25f6a-c459-5b6b-bc83-8e29e5847d50`: **Orbit Central Unified School District**, with school code `SCH-101` and active contractor code `SIM-TRANS`.
+
+The supplied review package uses tenant labels `DUVAL-SIM` / `STJOHNS-SIM`, school codes `SCH-CEN-01` / `SCH-STJ-01`, and contractor codes `CON-ALPHA-01` / `CON-BETA-02`. These do not match the current Staging reference records. Do not rewrite the files to force a match or insert guessed reference rows. Confirm the intended mapping of the two sample tenant labels to the two existing Staging tenant IDs—or provision a clearly named St. Johns synthetic tenant with its full trusted authorization setup—before upload.
+
+Current active staff profile inventory: one Central, one Control, two Command, two Pilot, and one Principal. All seven profile IDs have matching Auth users. All seven profiles currently belong to the Orbit Central Unified tenant; there is no active Central/Control/Command profile under the Duval DEV tenant. Control has a contractor scope; Principal has a school scope. This is enough to identify existing synthetic identities, but it is not yet a two-tenant Central/Control E2E test matrix.
+
+No intake batches, staged rows, audit events, or quarantine objects were present during the read-only preflight. No test records were uploaded or committed. Passwords and live JWTs were not accessed.
+
+**E2E status: BLOCKED pending explicit tenant/reference mapping and an authorized login session for the synthetic staff accounts.** The Edge Function invocation tool is not available in the connected Supabase actions, so a valid user session must be used through the app/API test client. Do not substitute the service-role key or SQL editor for a real user JWT; that would not test the intended authorization boundary.
+
 ## Host allowlist: only needed for database-source sync
 
 A CSV/XLSX upload does **not** require a database host allowlist. Do not add a wildcard, IP range, or guessed hostname.
