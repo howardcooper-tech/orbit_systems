@@ -82,6 +82,7 @@ const aliases: Record<string, Record<string, string[]>> = {
     role: ["role", "orbitsystemrole", "orbitportalrole", "portalrole", "jobrole"],
     title: ["title", "jobtitle", "roletitle", "position"],
     department: ["department", "division"],
+    school_code: ["schoolcode", "school"],
     contractor_code: ["contractorcode", "contractorid", "vendorcode", "providerid"],
     email: ["email", "emailaddress", "workemail", "workemailaddress"],
     phone: ["phone", "phonenumber", "mobile", "workphone"],
