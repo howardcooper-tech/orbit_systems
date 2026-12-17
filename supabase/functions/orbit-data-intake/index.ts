@@ -396,7 +396,7 @@ Deno.serve(async (req: Request) => {
       const { error: batchError } = await db.from("orbit_intake_batches").update({ status: "PARSED", storage_path: null, counts: { total: parsed.length }, updated_at: new Date().toISOString() }).eq("id", batchId).eq("tenant_id", actor.tenantId);
       if (batchError) return fail(req, "BATCH_UPDATE_FAILED", 500, "The parsed batch status could not be saved.");
       await audit(db, actor, batchId, "INTAKE_FILE_PARSED_AND_QUARANTINE_PURGED", { row_count: parsed.length, file_sha256: batch.file_sha256, restricted_rows_detected: parsed.filter((r) => r.restrictedDataDetected).length });
-      return reply(req, { ok: true, batchId, status: "PARSED", rows: parsed.length, headers: headersForMapping, mappingSuggestions, restrictedRowsHeld: parsed.filter((r) => r.restrictedDataDetected).length, note: "Sensitive identity, medical, custody, and credential columns were excluded from staged payloads. Rows containing populated restricted fields will be held for separate secure review." }, 202);
+      return reply(req, { ok: true, batchId, status: "PARSED", rows: parsed.length, headers: headersForMapping, mappingSuggestions, restrictedRowsHeld: parsed.filter((r) => r.restrictedDataDetected).length, tenantPartitionRowsHeld: parsed.filter((r) => r.tenantPartitionDetected).length, note: "Sensitive identity, medical, custody, and credential columns were excluded from staged payloads. Rows containing populated restricted fields will be held for separate secure review." }, 202);
     }
 
     if (req.method === "PUT" && batchId && action === "mapping") {
