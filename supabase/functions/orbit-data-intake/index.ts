@@ -391,9 +391,10 @@ Deno.serve(async (req: Request) => {
         const { error: insertError } = await db.from("orbit_intake_staged_rows").insert(inserts.slice(i, i + 250));
         if (insertError) return fail(req, "STAGING_WRITE_FAILED", 500, "The parsed rows could not be staged.");
       }
+      const { error: purgeError } = await db.storage.from(BUCKET).remove([batch.storage_path]);
+      if (purgeError) return fail(req, "RAW_QUARANTINE_PURGE_FAILED", 500, "The parsed rows are staged, but the quarantined source file could not be purged. Do not approve this batch until the file is removed.");
       const { error: batchError } = await db.from("orbit_intake_batches").update({ status: "PARSED", storage_path: null, counts: { total: parsed.length }, updated_at: new Date().toISOString() }).eq("id", batchId).eq("tenant_id", actor.tenantId);
       if (batchError) return fail(req, "BATCH_UPDATE_FAILED", 500, "The parsed batch status could not be saved.");
-      await db.storage.from(BUCKET).remove([batch.storage_path]);
       await audit(db, actor, batchId, "INTAKE_FILE_PARSED_AND_QUARANTINE_PURGED", { row_count: parsed.length, file_sha256: batch.file_sha256, restricted_rows_detected: parsed.filter((r) => r.restrictedDataDetected).length });
       return reply(req, { ok: true, batchId, status: "PARSED", rows: parsed.length, headers: headersForMapping, mappingSuggestions, restrictedRowsHeld: parsed.filter((r) => r.restrictedDataDetected).length, note: "Sensitive identity, medical, custody, and credential columns were excluded from staged payloads. Rows containing populated restricted fields will be held for separate secure review." }, 202);
     }
