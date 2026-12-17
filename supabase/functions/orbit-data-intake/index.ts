@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient, SupabaseClient } from "jsr:@supabase/supabase-js@2";
-import { MAX_COLUMNS, parseCsv, parseWorkbook, rowsToObjects, requiredByDataset, allowedByDataset, normalizeRow } from "./parser.ts";
+import { MAX_COLUMNS, parseCsv, parseWorkbook, workbookSheetNames, rowsToObjects, requiredByDataset, allowedByDataset, normalizeRow, suggestMapping } from "./parser.ts";
 import { inspectPostgresSource, readPostgresRows } from "./connector.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") ?? "";
@@ -137,6 +137,8 @@ function mapError(e: unknown) {
     COLUMN_LIMIT_EXCEEDED: [413, "The file contains more than 64 columns."],
     CELL_TOO_LARGE: [413, "A cell exceeds the 2,048-character limit."],
     INVALID_HEADERS: [400, "The first row must contain unique, non-empty column names."],
+    SHEET_SELECTION_REQUIRED: [409, "Choose a worksheet before parsing this workbook."],
+    WORKSHEET_NOT_FOUND: [400, "The selected worksheet was not found or contains no data."],
     MALFORMED_CSV: [400, "The CSV contains an unterminated quoted field."],
     FORMULA_OR_LINK_NOT_ALLOWED: [400, "Workbook formulas and external links are not accepted."],
     FORMULA_TEXT_NOT_ALLOWED: [400, "Formula-like cell values are not accepted."],
@@ -334,7 +336,7 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === "POST" && batchId && action === "upload") {
       const batch = await getBatch(db, actor, batchId);
-      if (!["CREATED", "QUARANTINED", "AWAITING_REVIEW"].includes(batch.status)) throw new Error("BATCH_STATE_INVALID");
+      if (!["CREATED", "QUARANTINED", "PARSED", "MAPPED", "AWAITING_REVIEW"].includes(batch.status)) throw new Error("BATCH_STATE_INVALID");
       const form = await req.formData();
       const file = form.get("file");
       if (!(file instanceof File)) return fail(req, "FILE_REQUIRED", 400, "Choose a CSV or XLSX file.");
@@ -364,8 +366,20 @@ Deno.serve(async (req: Request) => {
       if (error || !file) return fail(req, "QUARANTINE_READ_FAILED", 500, "The quarantined file could not be read.");
       const bytes = new Uint8Array(await file.arrayBuffer());
       const ext = String(batch.file_name).toLowerCase().split(".").pop();
-      const matrix = ext === "csv" ? parseCsv(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) : await parseWorkbook(bytes);
+      let matrix: string[][];
+      if (ext === "csv") {
+        matrix = parseCsv(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      } else {
+        const worksheets = await workbookSheetNames(bytes);
+        const requestedSheet = typeof body.sheetName === "string" ? body.sheetName.trim() : (url.searchParams.get("sheet") ?? "").trim();
+        if (worksheets.length > 1 && !requestedSheet) {
+          return reply(req, { ok: false, error: "WORKSHEET_SELECTION_REQUIRED", message: "Choose the worksheet containing the roster data before parsing.", worksheets }, 409);
+        }
+        matrix = await parseWorkbook(bytes, requestedSheet || undefined);
+      }
       const parsed = rowsToObjects(matrix);
+      const headersForMapping = matrix[0] ?? [];
+      const mappingSuggestions = suggestMapping(batch.dataset_type, headersForMapping.filter((h) => !/ssn|social.?security|dob|birth.?date|medical|allerg|custody|restricted.?adult|adult.?release|password|token|secret|government.?id/i.test(h)));
       const inserts = parsed.map((r) => ({
         tenant_id: actor.tenantId, batch_id: batchId, row_number: r.rowNumber,
         raw_payload: r.raw, normalized_payload: {}, validation_issues: [], row_status: "PENDING", change_action: "UNASSESSED",
@@ -376,9 +390,11 @@ Deno.serve(async (req: Request) => {
         const { error: insertError } = await db.from("orbit_intake_staged_rows").insert(inserts.slice(i, i + 250));
         if (insertError) return fail(req, "STAGING_WRITE_FAILED", 500, "The parsed rows could not be staged.");
       }
-      await db.from("orbit_intake_batches").update({ status: "PARSED", counts: { total: parsed.length }, updated_at: new Date().toISOString() }).eq("id", batchId).eq("tenant_id", actor.tenantId);
-      await audit(db, actor, batchId, "INTAKE_FILE_PARSED", { row_count: parsed.length, file_sha256: batch.file_sha256 });
-      return reply(req, { ok: true, batchId, status: "PARSED", rows: parsed.length, headers: matrix[0] }, 202);
+      const { error: batchError } = await db.from("orbit_intake_batches").update({ status: "PARSED", storage_path: null, counts: { total: parsed.length }, updated_at: new Date().toISOString() }).eq("id", batchId).eq("tenant_id", actor.tenantId);
+      if (batchError) return fail(req, "BATCH_UPDATE_FAILED", 500, "The parsed batch status could not be saved.");
+      await db.storage.from(BUCKET).remove([batch.storage_path]);
+      await audit(db, actor, batchId, "INTAKE_FILE_PARSED_AND_QUARANTINE_PURGED", { row_count: parsed.length, file_sha256: batch.file_sha256, restricted_rows_detected: parsed.filter((r) => r.restrictedDataDetected).length });
+      return reply(req, { ok: true, batchId, status: "PARSED", rows: parsed.length, headers: headersForMapping, mappingSuggestions, restrictedRowsHeld: parsed.filter((r) => r.restrictedDataDetected).length, note: "Sensitive identity, medical, custody, and credential columns were excluded from staged payloads. Rows containing populated restricted fields will be held for separate secure review." }, 202);
     }
 
     if (req.method === "PUT" && batchId && action === "mapping") {
@@ -417,7 +433,27 @@ Deno.serve(async (req: Request) => {
       for (const row of staged) {
         const normalized = normalizeRow(row.raw_payload as Record<string,string>, mapping);
         const issues: Array<{ field: string; code: string }> = [];
+        const rawPayload = row.raw_payload as Record<string,string>;
+        if (rawPayload._orbit_restricted_data_detected === "true") {
+          issues.push({ field: "restricted_data", code: "RESTRICTED_DATA_REQUIRES_SECURE_REVIEW" });
+        }
         for (const field of required) if (!normalized[field]?.trim()) issues.push({ field, code: "REQUIRED_FIELD_MISSING" });
+        if (batch.dataset_type === "STUDENTS") {
+          const enrollmentStatus = (normalized.enrollment_status ?? "").trim().toUpperCase();
+          if (!enrollmentStatus) issues.push({ field: "enrollment_status", code: "ENROLLMENT_STATUS_REQUIRED" });
+          else if (enrollmentStatus === "PENDING_VERIFY") issues.push({ field: "enrollment_status", code: "PENDING_VERIFICATION_NOT_ELIGIBLE" });
+          else if (enrollmentStatus === "WITHDRAWN") issues.push({ field: "enrollment_status", code: "WITHDRAWN_REQUIRES_SEPARATE_RECONCILIATION" });
+          else if (enrollmentStatus !== "ACTIVE") issues.push({ field: "enrollment_status", code: "UNSUPPORTED_ENROLLMENT_STATUS" });
+        }
+        if (batch.dataset_type === "EMPLOYEES" || batch.dataset_type === "DISPATCH_PERSONNEL") {
+          const employmentStatus = (normalized.employment_status ?? "").trim().toUpperCase();
+          if (employmentStatus && !["ACTIVE", "PENDING_ONBOARDING", "ON_LEAVE", "TERMINATED"].includes(employmentStatus)) {
+            issues.push({ field: "employment_status", code: "UNSUPPORTED_EMPLOYMENT_STATUS" });
+          }
+          if (employmentStatus && employmentStatus !== "ACTIVE") {
+            issues.push({ field: "employment_status", code: "EMPLOYMENT_STATUS_REQUIRES_IDENTITY_RECONCILIATION" });
+          }
+        }
         if (batch.dataset_type === "STUDENTS" && normalized.school_code && !schoolCodes.has(normalized.school_code)) {
           issues.push({ field: "school_code", code: "SCHOOL_CODE_OUTSIDE_TENANT_OR_SCOPE" });
         }
