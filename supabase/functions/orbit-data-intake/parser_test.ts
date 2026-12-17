@@ -100,3 +100,19 @@ Deno.test("employee full name is derived from mapped first and last names", () =
     full_name: "Ada Lovelace",
   });
 });
+
+Deno.test("safe restricted-data marker holds true rows but not false rows", () => {
+  const rows = rowsToObjects([["student_id", "restricted_data_present"], ["S-1", "true"], ["S-2", "false"]]);
+  assertEquals(rows[0].restrictedDataDetected, true);
+  assertEquals(rows[1].restrictedDataDetected, false);
+});
+
+Deno.test("false or none safety flags do not create false-positive holds", () => {
+  const rows = rowsToObjects([
+    ["requires_adult_release", "restricted_adult_flag", "medical_alert_flag"],
+    ["false", "none", "none"],
+    ["true", "no_contact", "none"],
+  ]);
+  assertEquals(rows[0].restrictedDataDetected, false);
+  assertEquals(rows[1].restrictedDataDetected, true);
+});
