@@ -1,8 +1,8 @@
 import { assertEquals, assertThrows } from "jsr:@std/assert@1.0.14";
-import { parseCsv, rowsToObjects, normalizeRow, requiredByDataset } from "./parser.ts";
+import { parseCsv, rowsToObjects, normalizeRow, requiredByDataset, suggestMapping } from "./parser.ts";
 
 Deno.test("CSV parser handles quoted commas and escaped quotes", () => {
-  const matrix = parseCsv('student_id,name,note\r\nS-1,"Cooper, Jaixde","said ""hello"""\r\n');
+  const matrix = parseCsv('student_id,name,note\\r\\nS-1,"Cooper, Jaixde","said ""hello"""\\r\\n');
   assertEquals(matrix, [
     ["student_id", "name", "note"],
     ["S-1", "Cooper, Jaixde", 'said "hello"'],
@@ -10,7 +10,7 @@ Deno.test("CSV parser handles quoted commas and escaped quotes", () => {
 });
 
 Deno.test("CSV parser rejects unterminated quoted cells", () => {
-  assertThrows(() => parseCsv('id,name\n1,"broken'));
+  assertThrows(() => parseCsv('id,name\\n1,"broken'));
 });
 
 Deno.test("row normalization uses explicit field mapping only", () => {
@@ -36,5 +36,31 @@ Deno.test("parser rejects formula injection in CSV cells", () => {
 });
 
 Deno.test("parser enforces cell length bounds", () => {
-  assertThrows(() => parseCsv("name\n" + "x".repeat(2049)));
+  assertThrows(() => parseCsv("name\\n" + "x".repeat(2049)));
+});
+
+Deno.test("restricted identity and safety columns are removed from staged payloads", () => {
+  const rows = rowsToObjects([["Student ID", "Student Name", "SSN", "DOB", "Custody Restriction", "Medical Allergy"], ["S-1", "Synthetic Student", "not-retained", "not-retained", "restricted", "not-retained"]]);
+  assertEquals(rows[0].raw, {
+    "Student ID": "S-1",
+    "Student Name": "Synthetic Student",
+    _orbit_restricted_data_detected: "true",
+  });
+  assertEquals(rows[0].restrictedDataDetected, true);
+});
+
+Deno.test("empty restricted columns do not block ordinary roster intake", () => {
+  const rows = rowsToObjects([["Student ID", "Student Name", "SSN"], ["S-1", "Synthetic Student", ""]]);
+  assertEquals(rows[0].restrictedDataDetected, false);
+  assertEquals(rows[0].raw, { "Student ID": "S-1", "Student Name": "Synthetic Student" });
+});
+
+Deno.test("HR worksheet headers receive suggestions but not automatic mappings", () => {
+  assertEquals(suggestMapping("EMPLOYEES", ["Employee ID", "Employee Name", "Role", "Job Title", "Employment Status"]), {
+    employee_id: "Employee ID",
+    full_name: "Employee Name",
+    role: "Role",
+    title: "Job Title",
+    employment_status: "Employment Status",
+  });
 });
