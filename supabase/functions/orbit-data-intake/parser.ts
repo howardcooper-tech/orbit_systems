@@ -124,10 +124,10 @@ export const allowedByDataset: Record<string, string[]> = {
 };
 
 export const requiredByDataset: Record<string, string[]> = {
-  STUDENTS: ["source_student_id", "full_name", "school_code"],
+  STUDENTS: ["source_student_id", "full_name", "school_code", "enrollment_status"],
   GUARDIANS: ["source_person_id", "email", "relationship", "source_student_id"],
-  EMPLOYEES: ["employee_id", "full_name", "role"],
-  DISPATCH_PERSONNEL: ["employee_id", "full_name", "role"],
+  EMPLOYEES: ["employee_id", "full_name", "role", "employment_status"],
+  DISPATCH_PERSONNEL: ["employee_id", "full_name", "role", "employment_status"],
 };
 
 export function normalizeRow(raw: Record<string, string>, mapping: Record<string, string>) {
