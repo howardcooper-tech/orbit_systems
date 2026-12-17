@@ -4,7 +4,7 @@ export const MAX_ROWS = 5000;
 export const MAX_COLUMNS = 64;
 export const MAX_CELL = 2048;
 
-const RESTRICTED_HEADER = /(?:^|[_\\s-])(ssn|social.?security|dob|birth.?date|date.?of.?birth|medical|allerg|diagnos|health|disabilit|iep|504|custody|court.?order|restricted.?adult|adult.?release|pickup.?restriction|authorized.?pickup|password|passcode|token|secret|government.?id|license.?number)(?:$|[_\\s-])/i;
+const RESTRICTED_HEADER = /(?:^|[_\s-])(ssn|social.?security|dob|birth.?date|date.?of.?birth|medical|allerg|diagnos|health|disabilit|iep|504|custody|court.?order|restricted.?adult|adult.?release|pickup.?restriction|authorized.?pickup|password|passcode|token|secret|government.?id|license.?number)(?:$|[_\s-])/i;
 
 function headerKey(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -15,7 +15,7 @@ export function isRestrictedHeader(header: string) {
 }
 
 export function parseCsv(input: string): string[][] {
-  input = input.replace(/^\\uFEFF/, "");
+  input = input.replace(/^\uFEFF/, "");
   const rows: string[][] = [];
   let row: string[] = [], cell = "", quoted = false;
   for (let i = 0; i < input.length; i++) {
@@ -26,14 +26,14 @@ export function parseCsv(input: string): string[][] {
       else cell += ch;
     } else if (ch === '"' && cell.length === 0) quoted = true;
     else if (ch === ",") { row.push(cell); cell = ""; }
-    else if (ch === "\\n") { row.push(cell.replace(/\\r$/, "")); rows.push(row); row = []; cell = ""; }
+    else if (ch === "\n") { row.push(cell.replace(/\r$/, "")); rows.push(row); row = []; cell = ""; }
     else cell += ch;
     if (cell.length > MAX_CELL) throw new Error("CELL_TOO_LARGE");
   }
   if (quoted) throw new Error("MALFORMED_CSV");
-  if (cell.length || row.length) { row.push(cell.replace(/\\r$/, "")); rows.push(row); }
+  if (cell.length || row.length) { row.push(cell.replace(/\r$/, "")); rows.push(row); }
   const nonEmpty = rows.filter((r) => r.some((v) => v.trim() !== ""));
-  if (nonEmpty.some((r) => r.some((v) => /^(?:[=+@]|-(?!\\d))/.test(v.trimStart())))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
+  if (nonEmpty.some((r) => r.some((v) => /^(?:[=+@]|-(?!\d))/.test(v.trimStart())))) throw new Error("FORMULA_TEXT_NOT_ALLOWED");
   return nonEmpty;
 }
 
@@ -59,7 +59,7 @@ function assertSafeXlsxArchive(bytes: Uint8Array) {
     const extraLength = view.getUint16(cursor + 30, true);
     const commentLength = view.getUint16(cursor + 32, true);
     const name = new TextDecoder().decode(bytes.slice(cursor + 46, cursor + 46 + nameLength));
-    if (name.includes("../") || name.startsWith("/") || /vbaProject\\.bin|externalLinks/i.test(name)) throw new Error("UNSAFE_XLSX_ENTRY");
+    if (name.includes("../") || name.startsWith("/") || /vbaProject\.bin|externalLinks/i.test(name)) throw new Error("UNSAFE_XLSX_ENTRY");
     if (compressed === 0 && uncompressed > 0 || compressed > 0 && uncompressed / compressed > 100) throw new Error("XLSX_ARCHIVE_RATIO_EXCEEDED");
     inflated += uncompressed;
     if (inflated > 20 * 1024 * 1024) throw new Error("XLSX_ARCHIVE_LIMIT_EXCEEDED");
@@ -164,7 +164,7 @@ const aliases: Record<string, Record<string, string[]>> = {
     email: ["email", "emailaddress", "guardianemail"],
     phone: ["phone", "phonenumber", "mobile", "guardianphone"],
     relationship: ["relationship", "relationshiptostudent", "relation"],
-    source_student_id: ["studentid", "studentnumber", "sisid", "sourceStudentId".toLowerCase()],
+    source_student_id: ["studentid", "studentnumber", "sisid", "sourcestudentid"],
     authorization_status: ["authorizationstatus", "status"],
     effective_from: ["effectivefrom", "startdate"],
     effective_until: ["effectiveuntil", "enddate"],
