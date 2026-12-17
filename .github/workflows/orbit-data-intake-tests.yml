@@ -30,3 +30,6 @@ jobs:
       - name: Run parser tests
         working-directory: supabase/functions/orbit-data-intake
         run: deno test --no-check parser_test.ts
+      - name: Run XLSX worksheet tests
+        working-directory: supabase/functions/orbit-data-intake
+        run: deno test --no-check --allow-env --allow-sys=umask xlsx_test.ts
